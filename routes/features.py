@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from werkzeug.utils import secure_filename
 
-from flask import Blueprint, render_template, redirect, url_for, flash, request, abort, jsonify
+from flask import Blueprint, render_template, redirect, url_for, flash, request, abort, jsonify, current_app
 from flask_login import login_required, current_user
 from sqlalchemy import func, or_, and_
 from web3 import Web3
@@ -18,6 +18,27 @@ from web3_service import submit_anchor_transaction
 from routes.helpers import notify, notify_gold_holders
 
 features_bp = Blueprint("features", __name__)
+
+ALLOWED_UPLOAD_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "doc", "docx"}
+
+
+def _validate_upload(uploaded) -> str | None:
+    """Return error message or None if upload is safe."""
+    if not uploaded or not uploaded.filename:
+        return None
+    ext = os.path.splitext(uploaded.filename)[1].lstrip(".").lower()
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        return f"不支持的文件类型 .{ext}，允许：{', '.join(sorted(ALLOWED_UPLOAD_EXTENSIONS))}"
+    if not uploaded.content_type:
+        return None
+    blocked_ct = {"text/html", "application/xhtml+xml", "image/svg+xml", "application/javascript",
+                  "text/javascript", "application/x-msdownload", "application/x-httpd-php"}
+    if uploaded.content_type.lower() in blocked_ct:
+        return f"不允许的文件内容类型：{uploaded.content_type}"
+    # Double-check: refuse any text/html regardless of extension
+    if "html" in uploaded.content_type.lower():
+        return "不允许上传 HTML 文件"
+    return None
 
 
 @features_bp.route("/request-help", methods=["GET", "POST"])
@@ -229,6 +250,12 @@ def request_detail(request_id: int):
 
     # Handle task completion (only by requester)
     if is_requester and complete_form.submit.data and req.status == "in_progress":
+        # 付费任务的赏金已锁定在 TaskEscrow 合约，必须走链上 releaseToHelper 释放，
+        # 不能用普通“标记完成”绕过合约结算（否则链下 completed 但链上资金仍 Locked）。
+        # 与 cancel_request 的付费保护一致。志愿/免费任务才允许普通完成。
+        if req.price and not req.is_volunteer:
+            flash("付费任务须通过 Escrow 合约释放赏金完成结算，不能使用普通完成。请在任务详情页点击“确认完成并释放赏金”。", "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
         accepted_offer = HelpOffer.query.filter_by(request_id=req.id, status="accepted").first()
         if accepted_offer:
             req.status = "completed"
@@ -338,9 +365,15 @@ def request_detail(request_id: int):
                 comment_bonus = 1.0
             if base_points > 0:
                 diminishing = 1.0 / math.log2(current_score + 2)
-                delta = base_points * diminishing * comment_bonus
+                # Volunteer tasks give only 20% reputation — zero-cost tasks
+                # shouldn't be a free channel to farm scores.
+                volunteer_multiplier = 0.2 if req.is_volunteer else 1.0
+                delta = base_points * diminishing * comment_bonus * volunteer_multiplier
             else:
-                delta = base_points * comment_bonus
+                # High-reputation users are sticky downward — a score built
+                # over many real tasks shouldn't be wrecked by one malicious 1-star.
+                damage_resistance = 1.0 / math.log2(current_score + 2)
+                delta = base_points * damage_resistance * comment_bonus
             delta = round(delta, 2)
             new_score = max(0.0, min(100.0, current_score + delta))
             reviewee.reputation_score = new_score
@@ -490,7 +523,11 @@ def submit_evidence(request_id: int):
     file_path = None
     uploaded = request.files.get("evidence_file")
     if uploaded and uploaded.filename:
-        upload_dir = os.path.join("static", "uploads", "evidence")
+        err = _validate_upload(uploaded)
+        if err:
+            flash(err, "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
+        upload_dir = os.path.join(current_app.root_path, "static", "uploads", "evidence")
         os.makedirs(upload_dir, exist_ok=True)
         safe_name = f"{request_id}_{current_user.id}_{int(time.time())}_{secure_filename(uploaded.filename)}"
         file_path = os.path.join(upload_dir, safe_name)
@@ -502,8 +539,14 @@ def submit_evidence(request_id: int):
         content=content,
         file_path=file_path,
     )
-    db.session.add(evidence)
-    db.session.commit()
+    try:
+        db.session.add(evidence)
+        db.session.commit()
+    except Exception:
+        if file_path and os.path.isfile(file_path):
+            os.remove(file_path)
+        flash("证据提交失败，请重试。", "error")
+        return redirect(url_for("features.request_detail", request_id=req.id))
 
     try:
         append_statement(
@@ -522,7 +565,6 @@ def submit_evidence(request_id: int):
 
 
 @features_bp.route("/requests/<int:request_id>/raise-dispute", methods=["POST"])
-@csrf.exempt
 @login_required
 def raise_dispute(request_id: int):
     """Server-side dispute initiation — stores evidence, then redirects to on-chain action."""
@@ -535,6 +577,12 @@ def raise_dispute(request_id: int):
             return jsonify({"error": msg}), 403
         flash(msg, "error")
         return redirect(url_for("features.request_detail", request_id=req.id))
+
+    # CSRF check for AJAX requests: accept token from header or form field
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        csrf_token = request.headers.get("X-CSRFToken") or request.form.get("csrf_token")
+        if not csrf_token or not csrf._get_token() or csrf_token != csrf._get_token():
+            return jsonify({"error": "CSRF token 无效，请刷新页面后重试。"}), 403
 
     def _fail(msg, status=400):
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -564,7 +612,10 @@ def raise_dispute(request_id: int):
     file_path = None
     uploaded = request.files.get("evidence_file")
     if uploaded and uploaded.filename:
-        upload_dir = os.path.join("static", "uploads", "evidence")
+        err = _validate_upload(uploaded)
+        if err:
+            return _fail(err)
+        upload_dir = os.path.join(current_app.root_path, "static", "uploads", "evidence")
         os.makedirs(upload_dir, exist_ok=True)
         safe_name = f"dispute_{request_id}_{current_user.id}_{int(time.time())}_{secure_filename(uploaded.filename)}"
         file_path = os.path.join(upload_dir, safe_name)
@@ -576,8 +627,13 @@ def raise_dispute(request_id: int):
         content=f"[仲裁申请] {reason}",
         file_path=file_path,
     )
-    db.session.add(evidence)
-    db.session.commit()
+    try:
+        db.session.add(evidence)
+        db.session.commit()
+    except Exception:
+        if file_path and os.path.isfile(file_path):
+            os.remove(file_path)
+        return _fail("证据提交失败，请重试。")
 
     try:
         append_statement(
@@ -589,7 +645,7 @@ def raise_dispute(request_id: int):
     except Exception:
         pass
 
-    notify_gold_holders(req.id, req.title, exclude_user_id=current_user.id)
+    # Gold-holder notification is sent by api_escrow_sync after on-chain confirmation.
     db.session.commit()
 
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
