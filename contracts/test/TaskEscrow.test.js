@@ -129,9 +129,9 @@ describe("TaskEscrow", function () {
         escrow.connect(requester).createEscrow(1, helper.address, { value: ONE_ETH })
       )
         .to.emit(escrow, "EscrowCreated")
-        .withArgs(1, requester.address, helper.address, ONE_ETH);
+        .withArgs(await escrow.escrowKey(requester.address, 1), requester.address, helper.address, ONE_ETH, 1);
 
-      const e = await escrow.getEscrow(1);
+      const e = await escrow.getEscrow(await escrow.escrowKey(requester.address, 1));
       expect(e.requester).to.equal(requester.address);
       expect(e.helper).to.equal(helper.address);
       expect(e.amount).to.equal(ONE_ETH);
@@ -175,27 +175,27 @@ describe("TaskEscrow", function () {
 
     it("求助者释放资金成功", async function () {
       const balBefore = await ethers.provider.getBalance(helper.address);
-      await expect(escrow.connect(requester).releaseToHelper(1))
+      await expect(escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1)))
         .to.emit(escrow, "EscrowReleased")
-        .withArgs(1, helper.address, ONE_ETH);
+        .withArgs(await escrow.escrowKey(requester.address, 1), helper.address, ONE_ETH);
       const balAfter = await ethers.provider.getBalance(helper.address);
       expect(balAfter - balBefore).to.equal(ONE_ETH);
     });
 
     it("非求助者不能释放", async function () {
-      await expect(escrow.connect(helper).releaseToHelper(1))
+      await expect(escrow.connect(helper).releaseToHelper(await escrow.escrowKey(requester.address, 1)))
         .to.be.revertedWith("Escrow: only requester can release");
     });
 
     it("非 Locked 状态不能释放", async function () {
-      await escrow.connect(requester).releaseToHelper(1);
-      await expect(escrow.connect(requester).releaseToHelper(1))
+      await escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1));
+      await expect(escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1)))
         .to.be.revertedWith("Escrow: not in Locked state");
     });
 
     it("释放后状态为 Completed", async function () {
-      await escrow.connect(requester).releaseToHelper(1);
-      const e = await escrow.getEscrow(1);
+      await escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1));
+      const e = await escrow.getEscrow(await escrow.escrowKey(requester.address, 1));
       expect(e.status).to.equal(2); // Completed
       expect(e.resolvedAt).to.be.gt(0);
     });
@@ -211,26 +211,26 @@ describe("TaskEscrow", function () {
     });
 
     it("求助者可以发起争议", async function () {
-      await expect(escrow.connect(requester).raiseDispute(1))
+      await expect(escrow.connect(requester).raiseDispute(await escrow.escrowKey(requester.address, 1)))
         .to.emit(escrow, "DisputeRaised")
-        .withArgs(1, requester.address);
-      expect((await escrow.getEscrow(1)).status).to.equal(3); // Disputed
+        .withArgs(await escrow.escrowKey(requester.address, 1), requester.address);
+      expect((await escrow.getEscrow(await escrow.escrowKey(requester.address, 1))).status).to.equal(3); // Disputed
     });
 
     it("帮助者可以发起争议", async function () {
-      await expect(escrow.connect(helper).raiseDispute(1))
+      await expect(escrow.connect(helper).raiseDispute(await escrow.escrowKey(requester.address, 1)))
         .to.emit(escrow, "DisputeRaised")
-        .withArgs(1, helper.address);
+        .withArgs(await escrow.escrowKey(requester.address, 1), helper.address);
     });
 
     it("第三方不能发起争议", async function () {
-      await expect(escrow.connect(goldArb1).raiseDispute(1))
+      await expect(escrow.connect(goldArb1).raiseDispute(await escrow.escrowKey(requester.address, 1)))
         .to.be.revertedWith("Escrow: only parties can raise dispute");
     });
 
     it("非 Locked 状态不能发起", async function () {
-      await escrow.connect(requester).releaseToHelper(1);
-      await expect(escrow.connect(requester).raiseDispute(1))
+      await escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1));
+      await expect(escrow.connect(requester).raiseDispute(await escrow.escrowKey(requester.address, 1)))
         .to.be.revertedWith("Escrow: not in Locked state");
     });
   });
@@ -242,47 +242,47 @@ describe("TaskEscrow", function () {
   describe("voteOnDispute", function () {
     beforeEach(async function () {
       await escrow.connect(requester).createEscrow(1, helper.address, { value: ONE_ETH });
-      await escrow.connect(requester).raiseDispute(1);
+      await escrow.connect(requester).raiseDispute(await escrow.escrowKey(requester.address, 1));
     });
 
     it("Gold SBT 持有者可以投票", async function () {
-      await expect(escrow.connect(goldArb1).voteOnDispute(1, 1)) // PayHelper
+      await expect(escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1)) // PayHelper
         .to.emit(escrow, "VoteCast")
-        .withArgs(1, goldArb1.address, 1);
+        .withArgs(await escrow.escrowKey(requester.address, 1), goldArb1.address, 1);
     });
 
     it("Silver SBT 持有者不能投票", async function () {
-      await expect(escrow.connect(silverUser).voteOnDispute(1, 1))
+      await expect(escrow.connect(silverUser).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1))
         .to.be.revertedWith("Escrow: voter must hold Gold SBT");
     });
 
     it("无 SBT 用户不能投票", async function () {
-      await expect(escrow.connect(owner).voteOnDispute(1, 1))
+      await expect(escrow.connect(owner).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1))
         .to.be.revertedWith("Escrow: voter must hold Gold SBT");
     });
 
     it("当事方不能投票（即使有 Gold SBT）", async function () {
       // requester 有 Bronze SBT，但即使是 Gold 也应被拒绝
       // 这里用 helper 测试（helper 无 SBT，先测 SBT 校验）
-      await expect(escrow.connect(helper).voteOnDispute(1, 1))
+      await expect(escrow.connect(helper).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1))
         .to.be.revertedWith("Escrow: voter must hold Gold SBT");
     });
 
     it("不能重复投票", async function () {
-      await escrow.connect(goldArb1).voteOnDispute(1, 1);
-      await expect(escrow.connect(goldArb1).voteOnDispute(1, 2))
+      await escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1);
+      await expect(escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 2))
         .to.be.revertedWith("Escrow: already voted");
     });
 
     it("无效投票选项被拒绝", async function () {
-      await expect(escrow.connect(goldArb1).voteOnDispute(1, 0)) // None
+      await expect(escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 0)) // None
         .to.be.revertedWith("Escrow: invalid vote choice");
     });
 
     it("非 Disputed 状态不能投票", async function () {
       // 新建一个 Locked（未 Disputed）的 Escrow
       await escrow.connect(requester).createEscrow(2, helper.address, { value: ONE_ETH });
-      await expect(escrow.connect(goldArb1).voteOnDispute(2, 1))
+      await expect(escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 2), 1))
         .to.be.revertedWith("Escrow: not in Disputed state");
     });
   });
@@ -294,38 +294,38 @@ describe("TaskEscrow", function () {
   describe("自动结算（票数达阈值）", function () {
     beforeEach(async function () {
       await escrow.connect(requester).createEscrow(1, helper.address, { value: ONE_ETH });
-      await escrow.connect(requester).raiseDispute(1);
+      await escrow.connect(requester).raiseDispute(await escrow.escrowKey(requester.address, 1));
     });
 
     it("支持帮助者 → 资金打给帮助者", async function () {
       const balBefore = await ethers.provider.getBalance(helper.address);
-      await escrow.connect(goldArb1).voteOnDispute(1, 1); // PayHelper
-      await expect(escrow.connect(goldArb2).voteOnDispute(1, 1))
+      await escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1); // PayHelper
+      await expect(escrow.connect(goldArb2).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1))
         .to.emit(escrow, "DisputeResolved")
-        .withArgs(1, 1, ONE_ETH); // PayHelper, full amount (no fee)
+        .withArgs(await escrow.escrowKey(requester.address, 1), 1, ONE_ETH); // PayHelper, full amount (no fee)
 
       const balAfter = await ethers.provider.getBalance(helper.address);
       expect(balAfter - balBefore).to.equal(ONE_ETH);
 
-      const e = await escrow.getEscrow(1);
+      const e = await escrow.getEscrow(await escrow.escrowKey(requester.address, 1));
       expect(e.status).to.equal(4); // Resolved
     });
 
     it("支持求助者 → 资金退回求助者", async function () {
       const balBefore = await ethers.provider.getBalance(requester.address);
-      await escrow.connect(goldArb1).voteOnDispute(1, 2); // RefundRequester
-      await escrow.connect(goldArb2).voteOnDispute(1, 2);
+      await escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 2); // RefundRequester
+      await escrow.connect(goldArb2).voteOnDispute(await escrow.escrowKey(requester.address, 1), 2);
 
       const balAfter = await ethers.provider.getBalance(requester.address);
       expect(balAfter - balBefore).to.equal(ONE_ETH);
 
-      const e = await escrow.getEscrow(1);
+      const e = await escrow.getEscrow(await escrow.escrowKey(requester.address, 1));
       expect(e.status).to.equal(4); // Resolved
     });
 
     it("票数未达阈值不结算", async function () {
-      await escrow.connect(goldArb1).voteOnDispute(1, 1); // 只有 1 票，阈值 2
-      const e = await escrow.getEscrow(1);
+      await escrow.connect(goldArb1).voteOnDispute(await escrow.escrowKey(requester.address, 1), 1); // 只有 1 票，阈值 2
+      const e = await escrow.getEscrow(await escrow.escrowKey(requester.address, 1));
       expect(e.status).to.equal(3); // 仍然 Disputed
     });
   });
@@ -352,7 +352,7 @@ describe("TaskEscrow", function () {
       await escrow.connect(requester).createEscrow(1, helper.address, { value: ONE_ETH });
 
       const balBefore = await ethers.provider.getBalance(helper.address);
-      await escrow.connect(requester).releaseToHelper(1);
+      await escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1));
       const balAfter = await ethers.provider.getBalance(helper.address);
 
       const expectedPayout = ONE_ETH - (ONE_ETH * 500n) / 10000n; // 0.95 ETH
@@ -363,7 +363,7 @@ describe("TaskEscrow", function () {
     it("Owner 可以提取累积手续费", async function () {
       await escrow.setFeeBasisPoints(500);
       await escrow.connect(requester).createEscrow(1, helper.address, { value: ONE_ETH });
-      await escrow.connect(requester).releaseToHelper(1);
+      await escrow.connect(requester).releaseToHelper(await escrow.escrowKey(requester.address, 1));
 
       const fee = await escrow.accumulatedFees();
       expect(fee).to.be.gt(0);

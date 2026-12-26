@@ -1,3 +1,10 @@
+// JSON writes use Flask-WTF's real session token; never exempt the endpoint.
+window.dailyHelperCSRFHeaders = function (headers = {}) {
+  const token = document.querySelector('meta[name="csrf-token"]')?.content;
+  if (!token) throw new Error("页面校验令牌缺失，请刷新后重试。");
+  return { ...headers, "X-CSRFToken": token };
+};
+
 // ============================================
 // 每日互助 - 交互增强脚本
 // ============================================
@@ -34,10 +41,22 @@ document.addEventListener('DOMContentLoaded', function() {
   const hamburger = document.getElementById('menuToggle') || document.querySelector('.hamburger');
   const navLinks = document.querySelector('.nav-links');
 
+  navLinks?.querySelectorAll('a').forEach(link => {
+    if (link.pathname === location.pathname ||
+        (link.textContent.trim() === '我的资料' && location.pathname === '/settings/profile')) {
+      link.setAttribute('aria-current', 'page');
+    }
+  });
   if (hamburger && navLinks) {
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && navLinks.classList.contains('open')) {
+        hamburger.click();
+        hamburger.focus();
+      }
+    });
     hamburger.addEventListener('click', function(e) {
       e.stopPropagation();
-      navLinks.classList.toggle('open');
+      this.setAttribute('aria-expanded', String(navLinks.classList.toggle('open')));
       const icon = this.querySelector('i');
       if (icon) {
         icon.classList.toggle('fa-bars');
@@ -48,6 +67,7 @@ document.addEventListener('DOMContentLoaded', function() {
     document.addEventListener('click', function(e) {
       if (!hamburger.contains(e.target) && !navLinks.contains(e.target)) {
         navLinks.classList.remove('open');
+        hamburger.setAttribute('aria-expanded', 'false');
         const icon = hamburger.querySelector('i');
         if (icon) {
           icon.classList.remove('fa-xmark');

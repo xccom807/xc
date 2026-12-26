@@ -1,8 +1,9 @@
 {% extends 'base.html' %}
 {% block content %}
-  <div class="auth-wrapper" style="max-width:540px;">
+  <div class="auth-wrapper join">
     <div class="card">
       <div class="hero">
+        <div class="eyebrow">每日互助 · 社区账户</div>
         <h2>创建账号</h2>
         <p class="muted">加入并开始发布求助或提供帮助。</p>
       </div>
@@ -10,25 +11,25 @@
         {{ form.hidden_tag() }}
 
         <div class="field">
-          <label>用户名</label>
+          <label for="username">用户名</label>
           {{ form.username(class='input') }}
           {% for e in form.username.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
         </div>
 
         <div class="field">
-          <label>邮箱</label>
+          <label for="email">邮箱</label>
           {{ form.email(class='input') }}
           {% for e in form.email.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
         </div>
 
         <div class="grid grid-2">
           <div class="field">
-            <label>密码</label>
+            <label for="password">密码</label>
             {{ form.password(class='input') }}
             {% for e in form.password.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
           </div>
           <div class="field">
-            <label>确认密码</label>
+            <label for="confirm_password">确认密码</label>
             {{ form.confirm_password(class='input') }}
             {% for e in form.confirm_password.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
           </div>
@@ -36,17 +37,17 @@
 
         <div class="grid grid-2">
           <div class="field">
-            <label>全名</label>
+            <label for="full_name">全名</label>
             {{ form.full_name(class='input') }}
           </div>
           <div class="field">
-            <label>电话</label>
+            <label for="phone">电话</label>
             {{ form.phone(class='input') }}
           </div>
         </div>
 
         <div class="field">
-          <label>所在地</label>
+          <label for="location">所在地</label>
           {{ form.location(class='input') }}
         </div>
 

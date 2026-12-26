@@ -10,6 +10,8 @@ from werkzeug.utils import secure_filename
 from flask import Blueprint, render_template, redirect, url_for, flash, request, abort, jsonify, current_app
 from flask_login import login_required, current_user
 from sqlalchemy import func, or_, and_
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from web3 import Web3
 
 from extensions import db, csrf
@@ -145,7 +147,7 @@ def offer_help():
 @features_bp.route("/requests/<int:request_id>", methods=["GET", "POST"])
 @login_required
 def request_detail(request_id: int):
-    from models import HelpRequest, User, HelpOffer, Review
+    from models import HelpRequest, User, HelpOffer, Review, AdminResolutionNote
     from forms import OfferHelpForm, ReviewForm, AcceptOfferForm, CompleteTaskForm, CancelRequestForm
 
     req = HelpRequest.query.get_or_404(request_id)
@@ -177,33 +179,9 @@ def request_detail(request_id: int):
             msg += "\n\n可用性: 可以立即开始。"
         if offer_form.timeframe.data:
             msg += f"\n\n预计时间: {offer_form.timeframe.data}"
-        offer = HelpOffer(
-            request_id=req.id,
-            helper_id=current_user.id,
-            message=msg,
-            status="pending",
-        )
-        db.session.add(offer)
-        db.session.commit()
-
-        try:
-            append_statement(
-                kind="offer_submit",
-                payload={"request_id": req.id, "offer_id": offer.id, "message_length": len(offer.message or "")},
-                user_id=current_user.id,
-            )
-            maybe_seal_block()
-        except Exception:  # noqa: BLE001
-            pass
-
+        from offer_service import submit
+        submit(req.id, current_user.id, msg)
         flash("帮助提议已发送给求助者。", "success")
-        notify(
-            req.user_id,
-            "offer_received",
-            f"{current_user.username} 对您的求助「{req.title[:40]}」提交了帮助提议",
-            url_for("features.request_detail", request_id=req.id),
-        )
-        db.session.commit()
         return redirect(url_for("features.request_detail", request_id=req.id))
 
     # Handle offer acceptance (only by requester)
@@ -215,38 +193,12 @@ def request_detail(request_id: int):
                 if req.price and not req.is_volunteer:
                     flash("付费任务必须先通过 Escrow 合约锁定赏金，不能直接接受帮助申请。", "error")
                     return redirect(url_for("features.request_detail", request_id=req.id))
-                HelpOffer.query.filter_by(request_id=req.id, status="pending").update({"status": "rejected"})
-                offer.status = "accepted"
-                req.status = "in_progress"
-                db.session.commit()
-
-                try:
-                    append_statement(
-                        kind="offer_accepted",
-                        payload={"request_id": req.id, "offer_id": offer.id, "helper_id": offer.helper_id, "requester_id": current_user.id},
-                        user_id=current_user.id,
-                    )
-                    maybe_seal_block()
-                except Exception:  # noqa: BLE001
-                    pass
-
-                flash(f"已接受来自 {offer.helper.full_name or offer.helper.username} 的帮助！", "success")
-                notify(
-                    offer.helper_id,
-                    "offer_accepted",
-                    f"您对「{req.title[:40]}」的帮助提议已被接受！",
-                    url_for("features.request_detail", request_id=req.id),
-                )
-                rejected = HelpOffer.query.filter_by(request_id=req.id, status="rejected").filter(HelpOffer.helper_id != offer.helper_id).all()
-                for ro in rejected:
-                    notify(
-                        ro.helper_id,
-                        "offer_rejected",
-                        f"您对「{req.title[:40]}」的帮助提议未被选中",
-                        url_for("features.request_detail", request_id=req.id),
-                    )
-                db.session.commit()
+                from offer_service import accept
+                name = accept(req.id, offer.id, current_user.id)
+                flash(f"已接受来自 {name} 的帮助！", "success")
                 return redirect(url_for("features.request_detail", request_id=req.id))
+            from werkzeug.exceptions import Conflict
+            raise Conflict("该申请已经被处理。")
 
     # Handle task completion (only by requester)
     if is_requester and complete_form.submit.data and req.status == "in_progress":
@@ -275,10 +227,11 @@ def request_detail(request_id: int):
                 sort_keys=True,
                 separators=(",", ":"),
             )
-            try:
-                onchain_result = submit_anchor_transaction(anchor_payload)
-            except Exception as e:  # noqa: BLE001
-                onchain_error = str(e)
+            if current_app.config.get("BLOCKCHAIN_ANCHOR_AUTO", False):
+                try:
+                    onchain_result = submit_anchor_transaction(anchor_payload)
+                except Exception as e:  # noqa: BLE001
+                    onchain_error = str(e)
             try:
                 append_statement(
                     kind="task_completed",
@@ -291,6 +244,8 @@ def request_detail(request_id: int):
                         "onchain_tx_status": onchain_result.get("status") if onchain_result else None,
                         "onchain_tx_url": onchain_result.get("tx_url") if onchain_result else None,
                         "onchain_error": onchain_error,
+                        "onchain_anchor_state": ("submitted" if onchain_result else "failed")
+                            if current_app.config.get("BLOCKCHAIN_ANCHOR_AUTO", False) else "disabled",
                     },
                     user_id=current_user.id,
                 )
@@ -303,7 +258,7 @@ def request_detail(request_id: int):
             elif onchain_error:
                 flash(f"任务已标记完成，但上链失败：{onchain_error}", "error")
             else:
-                flash("任务已标记为完成！您现在可以进行评价。", "success")
+                flash("任务已标记为完成，可以进行评价；平台代付存证已暂停。", "success")
             notify(
                 accepted_offer.helper_id,
                 "task_completed",
@@ -318,6 +273,20 @@ def request_detail(request_id: int):
         flash("您的账号已被列入黑名单，无法提交评价。", "error")
         return redirect(url_for("features.request_detail", request_id=req.id))
     if review_form.submit.data and review_form.validate_on_submit():
+        # Serialize reviews on the task row before reading the completed offer.
+        # This closes the check-then-insert race on SQLite and databases that
+        # implement UPDATE row locks. The unique constraint is the final guard.
+        guard = db.session.execute(
+            update(HelpRequest)
+            .where(HelpRequest.id == req.id, HelpRequest.status == "completed")
+            .values(status=HelpRequest.status)
+        )
+        if guard.rowcount != 1:
+            db.session.rollback()
+            flash("仅已完成的任务可以评价。", "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
+        db.session.expire_all()
+        req = db.session.get(HelpRequest, req.id)
         completed = HelpOffer.query.filter_by(request_id=req.id, status="completed").first()
         if not completed or req.status != "completed":
             flash("仅已完成的任务可以评价。", "error")
@@ -333,8 +302,20 @@ def request_detail(request_id: int):
 
         exists = Review.query.filter_by(request_id=req.id, reviewer_id=current_user.id).first()
         if exists:
+            db.session.rollback()
             flash("您已经评价过该任务。", "error")
             return redirect(url_for("features.request_detail", request_id=req.id))
+
+        # Lock the score row before calculating the diminishing-return update;
+        # otherwise two reviews for different tasks could overwrite one another.
+        score_guard = db.session.execute(
+            update(User).where(User.id == reviewee_id).values(reputation_score=User.reputation_score)
+        )
+        if score_guard.rowcount != 1:
+            db.session.rollback()
+            flash("评价对象已不可用，请刷新后重试。", "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
+        db.session.expire_all()
 
         rating = int(review_form.rating.data)
         comment = (review_form.comment.data or "").strip()
@@ -346,6 +327,12 @@ def request_detail(request_id: int):
             comment=comment or None,
         )
         db.session.add(rv)
+        try:
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            flash("该任务的评价已提交，请勿重复操作。", "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
 
         # Logarithmic reputation update
         reviewee = User.query.get(reviewee_id)
@@ -388,7 +375,12 @@ def request_detail(request_id: int):
         except Exception:  # noqa: BLE001
             pass
 
-        db.session.commit()
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash("该任务的评价已提交，请勿重复操作。", "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
         flash("评价已提交。", "success")
         stars = "★" * rating + "☆" * (5 - rating)
         notify(
@@ -433,6 +425,11 @@ def request_detail(request_id: int):
     return render_template(
         "features/request_detail.html",
         req=req,
+        resolution_notes=(AdminResolutionNote.query.filter_by(task_id=req.id)
+            .order_by(AdminResolutionNote.id.desc()).limit(20).all()
+            if (is_requester or current_user.user_type == "admin" or any(
+                o.helper_id == current_user.id and o.status in ("accepted", "completed")
+                for o in all_offers)) else []),
         requester=requester,
         form=offer_form,
         review_form=review_form,
@@ -470,6 +467,24 @@ def cancel_request(request_id: int):
 
     if form.validate_on_submit():
         old_status = req.status
+        try:
+            if old_status == "open":
+                from offer_service import lock_open
+                req = lock_open(req.id)
+            else:
+                guard = db.session.execute(update(HelpRequest).where(
+                    HelpRequest.id == req.id, HelpRequest.status == old_status
+                ).values(status=HelpRequest.status))
+                if guard.rowcount != 1:
+                    raise ValueError("任务状态已变化，请刷新后重试。")
+                db.session.expire(req)
+                req = db.session.get(HelpRequest, req.id)
+                from offer_service import assert_no_active_lock
+                assert_no_active_lock(req.id)
+        except Exception as error:
+            db.session.rollback()
+            flash(getattr(error, "description", None) or str(error), "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
         req.status = "cancelled"
         HelpOffer.query.filter_by(request_id=req.id, status="pending").update({"status": "rejected"})
         if old_status == "in_progress":
@@ -520,31 +535,29 @@ def submit_evidence(request_id: int):
         flash("请填写证据说明。", "error")
         return redirect(url_for("features.request_detail", request_id=req.id))
 
-    file_path = None
+    storage_key = None
     uploaded = request.files.get("evidence_file")
     if uploaded and uploaded.filename:
         err = _validate_upload(uploaded)
         if err:
             flash(err, "error")
             return redirect(url_for("features.request_detail", request_id=req.id))
-        upload_dir = os.path.join(current_app.root_path, "static", "uploads", "evidence")
-        os.makedirs(upload_dir, exist_ok=True)
-        safe_name = f"{request_id}_{current_user.id}_{int(time.time())}_{secure_filename(uploaded.filename)}"
-        file_path = os.path.join(upload_dir, safe_name)
-        uploaded.save(file_path)
+        from evidence_storage import store
+        storage_key = store(uploaded)
 
     evidence = DisputeEvidence(
         task_id=req.id,
         user_id=current_user.id,
         content=content,
-        file_path=file_path,
+        storage_key=storage_key,
     )
     try:
         db.session.add(evidence)
         db.session.commit()
     except Exception:
-        if file_path and os.path.isfile(file_path):
-            os.remove(file_path)
+        db.session.rollback()
+        from evidence_storage import discard
+        discard(storage_key)
         flash("证据提交失败，请重试。", "error")
         return redirect(url_for("features.request_detail", request_id=req.id))
 
@@ -578,11 +591,7 @@ def raise_dispute(request_id: int):
         flash(msg, "error")
         return redirect(url_for("features.request_detail", request_id=req.id))
 
-    # CSRF check for AJAX requests: accept token from header or form field
-    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-        csrf_token = request.headers.get("X-CSRFToken") or request.form.get("csrf_token")
-        if not csrf_token or not csrf._get_token() or csrf_token != csrf._get_token():
-            return jsonify({"error": "CSRF token 无效，请刷新页面后重试。"}), 403
+    # Flask-WTF global before_request validation handles signed AJAX/form tokens.
 
     def _fail(msg, status=400):
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -609,30 +618,28 @@ def raise_dispute(request_id: int):
     if not reason:
         return _fail("请填写仲裁理由。")
 
-    file_path = None
+    storage_key = None
     uploaded = request.files.get("evidence_file")
     if uploaded and uploaded.filename:
         err = _validate_upload(uploaded)
         if err:
             return _fail(err)
-        upload_dir = os.path.join(current_app.root_path, "static", "uploads", "evidence")
-        os.makedirs(upload_dir, exist_ok=True)
-        safe_name = f"dispute_{request_id}_{current_user.id}_{int(time.time())}_{secure_filename(uploaded.filename)}"
-        file_path = os.path.join(upload_dir, safe_name)
-        uploaded.save(file_path)
+        from evidence_storage import store
+        storage_key = store(uploaded)
 
     evidence = DisputeEvidence(
         task_id=req.id,
         user_id=current_user.id,
         content=f"[仲裁申请] {reason}",
-        file_path=file_path,
+        storage_key=storage_key,
     )
     try:
         db.session.add(evidence)
         db.session.commit()
     except Exception:
-        if file_path and os.path.isfile(file_path):
-            os.remove(file_path)
+        db.session.rollback()
+        from evidence_storage import discard
+        discard(storage_key)
         return _fail("证据提交失败，请重试。")
 
     try:
@@ -671,6 +678,13 @@ def edit_request(request_id: int):
 
     form = EditRequestForm(obj=req)
     if form.validate_on_submit():
+        try:
+            from offer_service import lock_open
+            req = lock_open(req.id)
+        except Exception as error:
+            db.session.rollback()
+            flash(getattr(error, "description", None) or str(error), "error")
+            return redirect(url_for("features.request_detail", request_id=req.id))
         desc = form.description.data
         if form.skills_required.data:
             desc += f"\n\n所需技能: {form.skills_required.data}"
@@ -942,3 +956,11 @@ def my_offers():
     }
     badge_counts = {k: len(v) for k, v in grouped.items()}
     return render_template("features/my_offers.html", grouped=grouped, badge_counts=badge_counts)
+
+
+@features_bp.get("/evidence/<int:evidence_id>/attachment")
+@login_required
+def download_evidence(evidence_id):
+    from models import DisputeEvidence
+    from evidence_storage import download
+    return download(DisputeEvidence.query.get_or_404(evidence_id))

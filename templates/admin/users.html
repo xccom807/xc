@@ -26,7 +26,8 @@
             <td>{{ u.created_at.strftime('%Y-%m-%d') }}</td>
             <td>{{ '%.1f'|format(u.reputation_score or 0) }}</td>
             <td>
-              {% if u.is_blacklisted %}
+              {% if u.disabled_at %}<span class="badge rejected">已停用</span>
+              {% elif u.is_blacklisted %}
                 <span class="badge rejected">已拉黑</span>
                 {% if u.blacklist_reason %}<div class="muted">{{ u.blacklist_reason }}</div>{% endif %}
               {% else %}
@@ -47,10 +48,10 @@
                   <button class="btn small" type="submit">取消拉黑</button>
                 </form>
               {% endif %}
-              {% if u.user_type != 'admin' %}
-              <form method="post" action="{{ url_for('admin_delete_user', user_id=u.id) }}" style="display:inline;" onsubmit="return confirm('确认删除用户 {{ u.username }} ？该用户的所有数据将被清除，此操作不可撤销。');">
+              {% if u.user_type != 'admin' and not u.disabled_at %}
+              <form method="post" action="{{ url_for('admin_delete_user', user_id=u.id) }}" style="display:inline;" onsubmit="return confirm('确认停用此账户并撤销登录？业务和审计记录将保留。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn danger small" type="submit">删除</button>
+                <button class="btn danger small" type="submit">停用</button>
               </form>
               {% endif %}
             </td>

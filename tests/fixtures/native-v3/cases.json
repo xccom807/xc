@@ -1,0 +1,46 @@
+{
+  "cases": {
+    "refund_lock": {
+      "step": 6,
+      "folder": "tests/fixtures/native-v3/step-006"
+    },
+    "refund_dispute": {
+      "step": 7,
+      "folder": "tests/fixtures/native-v3/step-007"
+    },
+    "refund_resolve": {
+      "step": 12,
+      "folder": "tests/fixtures/native-v3/step-012"
+    },
+    "locked_lock": {
+      "step": 17,
+      "folder": "tests/fixtures/native-v3/step-017"
+    },
+    "locked_timeout": {
+      "step": 22,
+      "folder": "tests/fixtures/native-v3/step-022"
+    },
+    "disputed_lock": {
+      "step": 26,
+      "folder": "tests/fixtures/native-v3/step-026"
+    },
+    "disputed_dispute": {
+      "step": 27,
+      "folder": "tests/fixtures/native-v3/step-027"
+    },
+    "disputed_timeout": {
+      "step": 32,
+      "folder": "tests/fixtures/native-v3/step-032"
+    }
+  },
+  "actors": {
+    "owner": "0xfff708b20082881fcbedbf5e8068247db78ace9c",
+    "requester": "0x3f781a1c1ed0499fd25a30f579a597f3845e9130",
+    "helper": "0x10966ea7d0102c53adb040528e82512767c68188",
+    "voter": "0x551f7a4f00bebba46a8ad767dfe99d6b83bd5016",
+    "voter2": "0xde0223e2c51f93cec0387e242dcea6621cd4e623",
+    "outsider": "0x3db80adf4dab4b3b7b2e4843f5a8c4137f9abdbc"
+  },
+  "escrow": "0x9292929292929292929292929292929292929292",
+  "chain_id": 11155111
+}

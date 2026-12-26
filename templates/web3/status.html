@@ -122,22 +122,8 @@
     </div>
 
     <div class="w3-tool">
-      <h3>📝 链上数据存证</h3>
-      <p class="desc">将文本写入交易 data 字段，永久保存在区块链上，用于审计溯源</p>
-      <form method="post" action="{{ url_for('web3_status') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <textarea class="w3-input" name="anchor_text" rows="3" placeholder="输入要存证的内容..." required></textarea>
-        <button class="w3-btn" type="submit">提交存证</button>
-      </form>
-      {% if anchor_result %}
-        <div class="w3-result">
-          <strong>✅ 交易已提交</strong>
-          <p class="hash">{{ anchor_result.tx_hash }}</p>
-          {% if anchor_result.tx_url %}
-            <p style="margin:0.4rem 0 0;"><a href="{{ anchor_result.tx_url }}" target="_blank" rel="noopener">在 Etherscan 查看 →</a></p>
-          {% endif %}
-        </div>
-      {% endif %}
+      <h3>链上数据存证</h3>
+      <p class="desc">平台代付签名已关闭。本页面仅提供状态和余额查询。</p>
     </div>
   </div>
 </div>

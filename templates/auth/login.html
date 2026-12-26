@@ -1,8 +1,9 @@
 {% extends 'base.html' %}
 {% block content %}
-  <div class="auth-wrapper">
+  <div class="auth-wrapper signin">
     <div class="card">
       <div class="hero">
+        <div class="eyebrow">每日互助 · 社区账户</div>
         <h2>欢迎回来</h2>
         <p class="muted">登录以继续。</p>
       </div>
@@ -10,18 +11,18 @@
         {{ form.hidden_tag() }}
 
         <div class="field">
-          <label>邮箱</label>
+          <label for="email">邮箱</label>
           {{ form.email(class='input') }}
           {% for e in form.email.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
         </div>
 
         <div class="field">
-          <label>密码</label>
+          <label for="password">密码</label>
           {{ form.password(class='input') }}
           {% for e in form.password.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
         </div>
 
-        <div class="field">
+        <div class="field line">
           <label class="checkbox-label">
             {{ form.remember_me() }} 记住我
           </label>

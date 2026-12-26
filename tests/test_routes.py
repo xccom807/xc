@@ -20,12 +20,9 @@ from extensions import db
 # ──────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
-def app():
-    """Create app once for all tests in this module."""
-    application = create_app()
-    application.config["TESTING"] = True
-    application.config["WTF_CSRF_ENABLED"] = False
-    return application
+def app(demo_app):
+    """A new synthetic database is configured before factory initialization."""
+    return demo_app
 
 
 @pytest.fixture()
@@ -424,9 +421,9 @@ class TestAPI:
         assert "address" in data
 
     def test_wallet_challenge(self, client):
-        _login(client, "alice@test.com", "test123")
+        _login(client, "unbound@test.com", "test123")
         r = client.post("/wallet/challenge",
-                        json={"address": "0x742d35Cc6634C0532925a3b844Bc9e7595f2bD18"},
+                        json={"address": "0x" + "ab" * 20},
                         content_type="application/json")
         assert r.status_code == 200
         data = r.get_json()
@@ -434,12 +431,12 @@ class TestAPI:
         assert "message" in data
 
     def test_wallet_verify_invalid_signature(self, client):
-        _login(client, "alice@test.com", "test123")
+        _login(client, "unbound@test.com", "test123")
         client.post("/wallet/challenge",
-                    json={"address": "0x742d35Cc6634C0532925a3b844Bc9e7595f2bD18"},
+                    json={"address": "0x" + "ab" * 20},
                     content_type="application/json")
         r = client.post("/wallet/verify",
-                        json={"address": "0x742d35Cc6634C0532925a3b844Bc9e7595f2bD18",
+                        json={"address": "0x" + "ab" * 20,
                               "signature": "0x" + "00" * 65},
                         content_type="application/json")
         assert r.status_code == 400

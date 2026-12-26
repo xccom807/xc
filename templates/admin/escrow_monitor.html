@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Escrow 监控 - 管理后台{% endblock %}
 {% block content %}
-<div class="admin-container">
-    <h1>Escrow 监控</h1>
-    <p class="description">监控所有付费且状态为「进行中」的任务，检查链上 Escrow 合约状态。超过合理时间仍在进行中的任务需要人工介入。</p>
+<div class="monitor card">
+    <div class="line"><h2>Escrow 监控</h2><a href="{{ url_for('admin') }}" class="btn btn-small secondary">返回仪表盘</a></div>
+    <p class="description">监控付费进行中任务和未完成核验的锁款意图。锁款意图出现哈希或缺少哈希时，都需要先核对原交易，不得重复锁款。</p>
 
     {% if not chain_available %}
     <div class="alert alert-warning">链上 RPC 不可用，无法读取 Escrow 合约状态。仅显示数据库数据。</div>
@@ -12,16 +12,15 @@
     {% if not tasks %}
     <div class="alert alert-info">暂无进行中的付费任务。</div>
     {% else %}
-    <table class="table">
+    <div class="table-wrap"><table class="admin-table escrow-monitor-table">
         <thead>
             <tr>
-                <th>任务ID</th>
-                <th>标题</th>
+                <th>任务 ID / 标题</th>
                 <th>价格(ETH)</th>
-                <th>求助者</th>
-                <th>帮助者</th>
+                <th>求助者 / 帮助者</th>
                 <th>数据库状态</th>
                 <th>链上状态</th>
+                <th>锁款交易</th>
                 <th>已过时长</th>
                 <th>操作</th>
             </tr>
@@ -29,54 +28,47 @@
         <tbody>
             {% for t in tasks %}
             <tr class="{{ 'stuck' if t.hours_since_created > 24 else '' }}">
-                <td>{{ t.id }}</td>
-                <td><a href="{{ url_for('features.request_detail', request_id=t.id) }}">{{ t.title[:30] }}</a></td>
-                <td>{{ t.price }}</td>
-                <td>{{ t.requester_id }}</td>
-                <td>{{ t.accepted_helper or '-' }}</td>
-                <td><span class="badge {{ 'status-disputed' if t.db_status == 'disputed' else 'status-in-progress' }}">{{ t.db_status }}</span></td>
-                <td><span class="badge {{ 'status-disputed' if t.chain_status_label == '争议中' else 'status-in-progress' }}">{{ t.chain_status_label or '未知' }}</span></td>
-                <td>{{ t.hours_since_created }} 小时</td>
-                <td>
-                    <a href="{{ url_for('features.request_detail', request_id=t.id) }}" class="button small">查看详情</a>
+                <td data-label="任务">#{{ t.id }} <a href="{{ url_for('features.request_detail', request_id=t.id) }}">{{ t.title }}</a></td>
+                <td data-label="价格 (ETH)">{{ t.price }}</td>
+                <td data-label="求助者 / 帮助者">#{{ t.requester_id }} / #{{ t.accepted_helper or '-' }}</td>
+                <td data-label="数据库状态"><span class="badge {{ t.db_status }}">{{ '争议中' if t.db_status == 'disputed' else status_zh.get(t.db_status,t.db_status) }}</span></td>
+                <td data-label="链上状态"><span class="badge">{{ t.chain_status_label or '未知' }}</span></td>
+                <td data-label="锁款交易">{% if t.lock_tx_hash %}<code class="hash-pill" title="{{ t.lock_tx_hash }}">{{ t.lock_tx_hash[:8] }}…{{ t.lock_tx_hash[-4:] }}</code>{% else %}—{% endif %}</td>
+                <td data-label="已过时长">{{ t.hours_since_created }} 小时</td>
+                <td data-label="操作">
+                    <a href="{{ url_for('features.request_detail', request_id=t.id) }}" class="btn btn-small secondary">查看详情</a>
                     {% if t.accepted_helper %}
-                    <a href="{{ url_for('messages.messages_chat', user_id=t.accepted_helper) }}" class="button small">联系帮助者</a>
+                    <a href="{{ url_for('messages.messages_chat', user_id=t.accepted_helper) }}" class="btn btn-small secondary">联系帮助者</a>
                     {% endif %}
-                    {% if t.chain_status_label == '争议中' %}
-                    <details style="display:inline-block;margin-left:4px;">
-                        <summary class="button small" style="background:#dc3545;">强制裁决</summary>
-                        <form method="post" action="{{ url_for('admin.admin_force_resolve', task_id=t.id) }}" style="margin-top:4px;padding:8px;background:#fff3cd;border-radius:4px;display:inline-block;">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <select name="outcome" required style="font-size:.8rem;">
-                                <option value="">-- 选择结果 --</option>
-                                <option value="pay_helper">打款给帮助者</option>
-                                <option value="refund_requester">退款给求助者</option>
-                            </select>
-                            <input type="text" name="admin_reason" placeholder="裁决理由（可选）" style="font-size:.8rem;width:140px;margin-left:4px;">
-                            <button type="submit" class="button small" style="background:#dc3545;margin-left:4px;" onclick="return confirm('确认对该任务执行强制裁决？此操作不可撤销。')">执行</button>
-                        </form>
+                    {% if t.can_force_resolve %}
+                    <details class="note-wrap">
+                        <summary class="btn btn-small danger" aria-controls="note-{{ t.id }}">登记人工意见</summary>
                     </details>
                     {% endif %}
                 </td>
             </tr>
+            {% if t.can_force_resolve %}
+            <tr class="opinion" id="note-{{ t.id }}">
+              <td colspan="8">
+                <form class="manual-note" method="post" action="{{ url_for('admin.admin_force_resolve', task_id=t.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="request_key" value="{{ t.request_key }}">
+                            <p><strong>任务 #{{ t.id }} · 人工意见</strong>　本记录不代表资金结算，不修改任务和付款状态。</p>
+                            <select aria-label="处理建议" name="outcome" required>
+                                <option value="">-- 选择结果 --</option>
+                                <option value="pay_helper">建议向帮助者结算</option>
+                                <option value="refund_requester">建议向求助者退款</option>
+                            </select>
+                            <input type="text" aria-label="处理理由" name="admin_reason" required maxlength="1000" placeholder="处理理由（必填）">
+                            <button type="submit" class="btn btn-small danger">确认登记</button>
+                        </form>
+              </td>
+            </tr>
+            {% endif %}
             {% endfor %}
         </tbody>
-    </table>
+    </table></div>
     {% endif %}
 </div>
 
-<style>
-.stuck { background-color: #fff3cd; }
-.stuck:hover { background-color: #ffe69c; }
-.admin-container { max-width: 1200px; margin: 0 auto; padding: 20px; }
-.description { color: #666; margin-bottom: 20px; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: .8rem; }
-.status-in-progress { background: #17a2b8; color: #fff; }
-.status-disputed { background: #dc3545; color: #fff; }
-.alert { padding: 12px 16px; border-radius: 4px; margin-bottom: 16px; }
-.alert-warning { background: #fff3cd; border: 1px solid #ffc107; color: #856404; }
-.alert-info { background: #d1ecf1; border: 1px solid #0c5460; color: #0c5460; }
-.button.small { display: inline-block; padding: 4px 8px; font-size: .8rem; background: #007bff; color: #fff; border-radius: 4px; text-decoration: none; margin: 0 2px; }
-.button.small:hover { background: #0056b3; }
-</style>
 {% endblock %}

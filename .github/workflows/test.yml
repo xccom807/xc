@@ -26,11 +26,6 @@ jobs:
           pip install -r requirements-ci.txt
           pip install pytest
 
-      - name: Seed demo database
-        run: |
-          python create_admin.py
-          python seed_demo_data.py
-
       - name: Run pytest
         run: python -m pytest tests/ -v --tb=short
 

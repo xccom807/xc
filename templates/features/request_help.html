@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block content %}
-  <div class="grid grid-2">
+  <div class="publish-grid">
     <section class="card">
       <div class="hero">
         <h2>发布求助</h2>
@@ -10,58 +10,58 @@
         {{ form.hidden_tag() }}
 
         <div class="field">
-          <label>标题</label>
+          <label for="title">标题</label>
           {{ form.title(class='input', placeholder='例如：需要帮忙安装打印机') }}
           {% for e in form.title.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
         </div>
 
         <div class="field">
-          <label>描述</label>
-          {{ form.description(class='input', rows='4', placeholder='请描述任务内容、背景和你的期望…') }}
+          <label for="description">描述</label>
+          {{ form.description(class='input', rows='2', placeholder='请描述任务内容、背景和你的期望…') }}
           {% for e in form.description.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
         </div>
 
         <div class="grid grid-2">
           <div class="field">
-            <label>分类</label>
+            <label for="category">分类</label>
             {{ form.category(class='input') }}
             {% for e in form.category.errors %}<div class="flash error">{{ e }}</div>{% endfor %}
           </div>
           <div class="field">
-            <label>地点</label>
-            {{ form.location(class='input', placeholder='城市/区域（后续将接入地图）') }}
+            <label for="location">地点</label>
+            {{ form.location(class='input', placeholder='社区或场地名称') }}
           </div>
         </div>
 
         <div class="grid grid-2">
           <div class="field">
-            <label>需要的日期与时间</label>
+            <label for="datetime_needed">需要的日期与时间</label>
             {{ form.datetime_needed(class='input') }}
           </div>
           <div class="field">
-            <label>预计时长</label>
+            <label for="duration_estimate">预计时长</label>
             {{ form.duration_estimate(class='input', placeholder='例如：2小时') }}
           </div>
         </div>
 
         <div class="grid grid-2">
           <div class="field">
-            <label>报价</label>
-            {{ form.price_offered(class='input', placeholder='例如：500') }}
+            <label for="price_offered">报价（ETH）</label>
+            {{ form.price_offered(class='input', placeholder='例如：0.05') }}
           </div>
           <div class="field" style="display:flex; align-items:center; gap:.6rem;">
-            {{ form.is_volunteer() }} <label style="margin:0">这是志愿/免费求助</label>
+            {{ form.is_volunteer() }} <label for="is_volunteer" style="margin:0">这是志愿/免费求助</label>
           </div>
         </div>
 
         <div class="field">
-          <label>所需技能</label>
+          <label for="skills_required">所需技能</label>
           {{ form.skills_required(class='input', placeholder='例如：水管维修、基础电工') }}
         </div>
 
         <div class="field">
-          <label>补充说明</label>
-          {{ form.notes(class='input', rows='3', placeholder='还有哪些信息需要帮助者了解…') }}
+          <label for="notes">补充说明</label>
+          {{ form.notes(class='input', rows='1', placeholder='还有哪些信息需要帮助者了解…') }}
         </div>
 
         <div class="actions">
@@ -80,8 +80,8 @@
           {% for r in my_requests %}
             <div class="request-card">
               <div class="request-card__head">
-                <h4>{{ r.title }}</h4>
-                <span class="badge {{ r.status }}">{{ r.status|capitalize }}</span>
+                <h4>#{{ r.id }} · {{ r.title }}</h4>
+                <span class="badge {{ r.status }}">{{ status_zh.get(r.status, r.status) }}</span>
               </div>
               <div class="request-card__meta">
                 <span class="tag"><i class="fa-regular fa-folder"></i> {{ r.category or '未分类' }}</span>
@@ -89,7 +89,7 @@
                 {% if r.is_volunteer %}
                   <span class="tag volunteer"><i class="fa-solid fa-hand-holding-heart"></i> 志愿服务</span>
                 {% elif r.price is not none %}
-                  <span class="tag price"><i class="fa-solid fa-coins"></i> {{ '%.2f'|format(r.price) }}</span>
+                  <span class="tag price"><i class="fa-solid fa-coins"></i> {{ '%.2f'|format(r.price) }} ETH</span>
                 {% endif %}
               </div>
               <p class="muted">{{ r.description[:140] }}{% if r.description|length > 140 %}...{% endif %}</p>

@@ -1,25 +1,25 @@
 {% extends 'base.html' %}
 {% block content %}
-  <section class="card">
+  <section class="card edit-profile">
     <div class="hero">
-      <h2>编辑个人资料</h2>
+      <div class="line"><h2>编辑个人资料</h2><span class="badge">{{ current_user.username }} · 信誉分 {{ "%.1f"|format(current_user.reputation_score) }}</span></div>
       <p class="muted">更新你的公开信息。这有助于求助者和帮助者更好地了解你。</p>
     </div>
     <form method="post" enctype="multipart/form-data" novalidate>
       {{ form.hidden_tag() }}
       <div class="grid grid-2">
         <div class="field">
-          <label>全名</label>
+          <label for="full_name">全名</label>
           {{ form.full_name(class='input') }}
         </div>
         <div class="field">
-          <label>电话</label>
+          <label for="phone">电话</label>
           {{ form.phone(class='input') }}
         </div>
       </div>
       <div class="grid grid-2">
         <div class="field">
-          <label>所在地</label>
+          <label for="location">所在地</label>
           {{ form.location(class='input') }}
         </div>
         <div class="field">
@@ -35,21 +35,21 @@
       </div>
       <div class="grid grid-2">
         <div class="field">
-          <label>纬度</label>
+          <label for="latitude">纬度</label>
           {{ form.latitude(class='input', placeholder='例如：12.9716') }}
         </div>
         <div class="field">
-          <label>经度</label>
+          <label for="longitude">经度</label>
           {{ form.longitude(class='input', placeholder='例如：77.5946') }}
         </div>
       </div>
       <p class="muted" style="margin-top:.25rem;">纬度/经度用于支持“附近的人”功能。</p>
       <div class="field">
-        <label>关于我</label>
-        {{ form.bio(class='input', rows='4') }}
+        <label for="bio">关于我</label>
+        {{ form.bio(class='input', rows='2') }}
       </div>
       <div class="field">
-        <label>技能</label>
+        <label for="skills">技能</label>
         {{ form.skills(class='input', placeholder='例如：木工, 家教, 急救') }}
       </div>
       <div class="actions">

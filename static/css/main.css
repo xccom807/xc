@@ -24,6 +24,7 @@
   --shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
   --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.4);
   --radius: 12px;
+  --border-radius: var(--radius);
   --radius-sm: 8px;
   --radius-lg: 16px;
   --radius-xl: 20px;
@@ -715,7 +716,7 @@ select { cursor: pointer; }
 .auth-wrapper .hero p { margin: 0; max-width: none; text-align: left; }
 
 .actions { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
-.actions a { color: var(--muted); }
+.actions a:not(.btn) { color: var(--muted); }
 
 .signup-link-bottom,
 .login-link-bottom {

@@ -1,13 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
-  <section class="admin-hero admin-card">
-    <h2>管理员仪表盘</h2>
-    <p class="muted">平台运行状况和近期活动概览。</p>
-  </section>
-
-  <div class="admin-grid">
-    <section class="admin-card">
-      <h3>总览</h3>
+  <div class="console">
+    <div class="line"><h2>管理员仪表盘</h2><span class="eyebrow">社区治理 · 运行概览</span></div>
       <div class="admin-stats">
         <div class="stat"><div class="num">{{ totals.users }}</div><div class="label">用户数</div></div>
         <div class="stat"><div class="num">{{ totals.requests }}</div><div class="label">总求助数</div></div>
@@ -15,29 +9,28 @@
         <div class="stat"><div class="num">{{ totals.completed_requests }}</div><div class="label">已完成</div></div>
         <div class="stat"><div class="num">{{ totals.flagged }}</div><div class="label">被标记</div></div>
       </div>
-      <div class="actions" style="flex-wrap:wrap;gap:.5rem;">
-        <a class="btn" href="{{ url_for('admin_users') }}"><i class="fa-solid fa-users"></i> 用户管理</a>
-        <a class="btn" href="{{ url_for('admin_requests') }}"><i class="fa-solid fa-clipboard-list"></i> 求助管理</a>
-        <a class="btn secondary" href="{{ url_for('admin_moderation') }}"><i class="fa-solid fa-flag"></i> 举报审核</a>
-        <a class="btn secondary" href="{{ url_for('admin.admin_appeals') }}"><i class="fa-solid fa-gavel"></i> 用户申诉</a>
-        <a class="btn secondary" href="{{ url_for('admin_payments') }}"><i class="fa-solid fa-coins"></i> 支付记录</a>
-        <a class="btn secondary" href="{{ url_for('blockchain_blocks') }}"><i class="fa-solid fa-cube"></i> 区块链</a>
-        <a class="btn secondary" href="{{ url_for('web3_status') }}"><i class="fa-solid fa-link"></i> Web3 状态</a>
-        <a class="btn secondary" href="{{ url_for('admin.admin_escrow_monitor') }}"><i class="fa-solid fa-shield-halved"></i> Escrow 监控</a>
-        <a class="btn secondary" href="{{ url_for('admin_sbt') }}"><i class="fa-solid fa-id-badge"></i> SBT 管理</a>
-        <a class="btn secondary" href="{{ url_for('admin_broadcast') }}"><i class="fa-solid fa-bullhorn"></i> 发布公告</a>
-        <a class="btn secondary" href="{{ url_for('admin_export', data_type='users') }}"><i class="fa-solid fa-download"></i> 导出用户</a>
-        <a class="btn secondary" href="{{ url_for('admin_export', data_type='requests') }}"><i class="fa-solid fa-download"></i> 导出求助</a>
+      <div class="actions governance">
+        <a class="btn" href="{{ url_for('admin_users') }}">用户管理</a>
+        <a class="btn" href="{{ url_for('admin_requests') }}">求助管理</a>
+        <a class="btn secondary" href="{{ url_for('admin_moderation') }}">举报审核</a>
+        <a class="btn secondary" href="{{ url_for('admin.admin_appeals') }}">用户申诉</a>
+        <a class="btn secondary" href="{{ url_for('admin_payments') }}">支付记录</a>
+        <a class="btn secondary" href="{{ url_for('blockchain_blocks') }}">区块链</a>
+        <a class="btn secondary" href="{{ url_for('web3_status') }}">Web3 状态</a>
+        <a class="btn secondary" href="{{ url_for('admin.admin_escrow_monitor') }}">Escrow 监控</a>
+        <a class="btn secondary" href="{{ url_for('admin_sbt') }}">SBT 管理</a>
+        <a class="btn secondary" href="{{ url_for('admin_broadcast') }}">发布公告</a>
+        <a class="btn secondary" href="{{ url_for('admin_export', data_type='users') }}">导出用户</a>
+        <a class="btn secondary" href="{{ url_for('admin_export', data_type='requests') }}">导出求助</a>
       </div>
-    </section>
-
-    <section class="admin-card">
-      <h3>近期注册</h3>
+    <div class="split dashboard-tables">
+    <section class="card">
+      <h3>近期注册 <small>最近 7 人</small></h3>
       {% if recent_signups %}
-        <table class="admin-table">
+        <div class="table-wrap"><table class="admin-table">
           <thead><tr><th>用户</th><th>邮箱</th><th>注册时间</th></tr></thead>
           <tbody>
-            {% for u in recent_signups %}
+            {% for u in recent_signups[:7] %}
               <tr>
                 <td><a href="{{ url_for('profile_view', username=u.username) }}">{{ u.username }}</a></td>
                 <td>{{ u.email }}</td>
@@ -45,31 +38,32 @@
               </tr>
             {% endfor %}
           </tbody>
-        </table>
+        </table></div>
       {% else %}
         <p class="muted">暂无近期注册。</p>
       {% endif %}
     </section>
 
-    <section class="admin-card">
-      <h3>活动日志</h3>
+    <section class="card">
+      <h3>活动日志 <small>最近 7 条</small></h3>
       {% if recent_activity %}
-        <table class="admin-table">
-          <thead><tr><th>时间</th><th>用户</th><th>类型</th><th>数据</th></tr></thead>
+        <div class="table-wrap"><table class="admin-table">
+          <thead><tr><th>时间</th><th>用户</th><th>类型</th><th>记录</th></tr></thead>
           <tbody>
-            {% for s in recent_activity %}
+            {% for s in recent_activity[:7] %}
               <tr>
-                <td>{{ s.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                <td>{{ s.created_at.strftime('%m-%d %H:%M:%S') }}</td>
                 <td>{{ s.user_id or '-' }}</td>
                 <td>{{ s.kind }}</td>
-                <td><code style="white-space: pre-wrap;">{{ s.payload }}</code></td>
+                <td><a href="{{ url_for('blockchain_statement_detail', statement_id=s.id) }}">#{{ s.id }} 详情</a></td>
               </tr>
             {% endfor %}
           </tbody>
-        </table>
+        </table></div>
       {% else %}
         <p class="muted">暂无近期活动记录。</p>
       {% endif %}
     </section>
+    </div>
   </div>
 {% endblock %}

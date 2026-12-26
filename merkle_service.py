@@ -143,6 +143,8 @@ def build_merkle_tree_from_db(app) -> tuple[Optional[MerkleTree], list[dict]]:
                 User.reputation_score >= 20,
                 User.user_type != "admin",
                 User.is_blacklisted == False,  # noqa: E712
+                User.disabled_at.is_(None),
+                WalletLink.verified_at.isnot(None),
             )
             .all()
         )
@@ -152,11 +154,15 @@ def build_merkle_tree_from_db(app) -> tuple[Optional[MerkleTree], list[dict]]:
 
         entries = []
         leaves = []
+        seen = set()
         for user in eligible:
             wallet = user.wallet_link
             if not wallet or not wallet.address:
                 continue
             addr = Web3.to_checksum_address(wallet.address)
+            if addr.lower() in seen:
+                raise ValueError("Ambiguous verified wallet ownership")
+            seen.add(addr.lower())
             score = int(user.reputation_score)
             leaf = _encode_leaf(addr, score)
             entries.append({
@@ -187,120 +193,12 @@ def get_user_proof(app, user_id: int) -> Optional[dict]:
         "root": "0x..."
     } 或 None（用户不合格）
     """
-    from models import User, WalletLink
-
+    from snapshot_service import confirmed_user_proof
     with app.app_context():
-        user = User.query.get(user_id)
-        if not user or not user.wallet_link or not user.wallet_link.address:
-            return None
-        if user.reputation_score < 20 or user.is_blacklisted:
-            return None
-
-        tree, entries = build_merkle_tree_from_db(app)
-        if tree is None:
-            return None
-
-        addr = Web3.to_checksum_address(user.wallet_link.address)
-        score = int(user.reputation_score)
-        leaf = _encode_leaf(addr, score)
-
-        try:
-            proof = tree.get_proof_hex(leaf)
-        except ValueError:
-            return None
-
-        return {
-            "address": addr,
-            "score": score,
-            "proof": proof,
-            "leaf": "0x" + leaf.hex(),
-            "root": tree.root_hex,
-        }
+        return confirmed_user_proof(user_id)
 
 
 def update_merkle_root_onchain(app) -> dict:
-    """
-    构建最新 Merkle Tree 并调用合约 updateMerkleRoot。
-
-    :return: {
-        "success": bool,
-        "root": "0x...",
-        "tx_hash": "0x...",
-        "eligible_count": int,
-        "error": str (仅失败时)
-    }
-    """
-    from web3 import Web3 as W3
-
-    tree, entries = build_merkle_tree_from_db(app)
-    if tree is None:
-        return {"success": False, "error": "No eligible users found", "eligible_count": 0}
-
-    root_hex = tree.root_hex
-
-    with app.app_context():
-        rpc_url = app.config.get("ETH_RPC_URL")
-        private_key = app.config.get("ETH_SIGNER_PRIVATE_KEY")
-        sbt_address = app.config.get("SBT_CONTRACT_ADDRESS")
-
-        if not sbt_address:
-            return {"success": False, "error": "SBT_CONTRACT_ADDRESS not configured", "eligible_count": len(entries)}
-
-        w3 = W3(W3.HTTPProvider(rpc_url))
-        if not w3.is_connected():
-            return {"success": False, "error": "Cannot connect to Ethereum RPC", "eligible_count": len(entries)}
-
-        # 加载 ABI
-        abi_path = os.path.join(os.path.dirname(__file__), "contracts", "abi", "ReputationSBT.json")
-        with open(abi_path, "r") as f:
-            sbt_abi = json.load(f)
-
-        contract = w3.eth.contract(
-            address=W3.to_checksum_address(sbt_address),
-            abi=sbt_abi,
-        )
-
-        account = w3.eth.account.from_key(private_key)
-        nonce = w3.eth.get_transaction_count(account.address, "pending")
-
-        tx = contract.functions.updateMerkleRoot(
-            bytes.fromhex(root_hex[2:])  # 去掉 0x 前缀
-        ).build_transaction({
-            "from": account.address,
-            "nonce": nonce,
-            "gas": 100_000,
-            "gasPrice": w3.eth.gas_price,
-            "chainId": int(app.config.get("ETH_CHAIN_ID", 11155111)),
-        })
-
-        signed = w3.eth.account.sign_transaction(tx, private_key)
-        try:
-            tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
-        except Exception as e:
-            err_msg = str(e)
-            if "already known" in err_msg:
-                return {"success": False, "error": "交易已提交，请等待上一笔确认后再试（约15-30秒）", "eligible_count": len(entries)}
-            if "nonce too low" in err_msg:
-                return {"success": False, "error": "Nonce 冲突，请稍后重试", "eligible_count": len(entries)}
-            if "insufficient funds" in err_msg:
-                return {"success": False, "error": "签名账户 Sepolia ETH 余额不足，请先领取测试币", "eligible_count": len(entries)}
-            return {"success": False, "error": f"发送交易失败: {err_msg[:200]}", "eligible_count": len(entries)}
-
-        # 可选：等待确认
-        wait = app.config.get("ETH_WAIT_FOR_RECEIPT", False)
-        if wait:
-            try:
-                receipt = w3.eth.wait_for_transaction_receipt(
-                    tx_hash,
-                    timeout=int(app.config.get("ETH_TX_TIMEOUT_SECONDS", 180)),
-                )
-            except Exception:
-                pass
-
-        return {
-            "success": True,
-            "root": root_hex,
-            "tx_hash": "0x" + tx_hash.hex(),
-            "eligible_count": len(entries),
-            "entries": entries,
-        }
+    """Platform-key broadcasting is closed, including the former bypass path."""
+    from web3_service import SERVER_SIGNING_DISABLED
+    return {"success": False, "error": SERVER_SIGNING_DISABLED, "eligible_count": 0}

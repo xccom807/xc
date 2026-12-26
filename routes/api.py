@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 
 import requests as http_requests
-from flask import Blueprint, render_template, redirect, url_for, flash, request, jsonify, current_app
+from flask import Blueprint, render_template, redirect, url_for, flash, request, jsonify, current_app, session
 from flask_login import login_required, current_user
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -13,36 +13,16 @@ from web3 import Web3
 
 from extensions import db, csrf
 from blockchain_service import append_statement, maybe_seal_block
-from web3_service import get_web3, get_signer_address, submit_anchor_transaction
+from web3_service import get_web3, get_signer_address
 from routes.helpers import notify, notify_gold_holders
 
 api_bp = Blueprint("api", __name__)
+ARBITRATION_MIN_SCORE = 80
 
 
 def _has_active_paid_escrow_task(user_id: int) -> bool:
-    from models import HelpOffer, HelpRequest
-
-    active_as_requester = HelpRequest.query.filter(
-        HelpRequest.user_id == user_id,
-        HelpRequest.status.in_(("in_progress", "disputed")),
-        HelpRequest.is_volunteer.is_(False),
-        HelpRequest.price.isnot(None),
-    ).first()
-    if active_as_requester:
-        return True
-    active_as_helper = (
-        HelpOffer.query
-        .join(HelpRequest, HelpOffer.request_id == HelpRequest.id)
-        .filter(
-            HelpOffer.helper_id == user_id,
-            HelpOffer.status == "accepted",
-            HelpRequest.status.in_(("in_progress", "disputed")),
-            HelpRequest.is_volunteer.is_(False),
-            HelpRequest.price.isnot(None),
-        )
-        .first()
-    )
-    return bool(active_as_helper)
+    from wallet_service import active_paid
+    return active_paid(user_id)
 
 
 # ── Wallet ──────────────────────────────────────────
@@ -60,149 +40,52 @@ def connect_wallet():
 def wallet_me():
     from models import WalletLink
     wallet_link = WalletLink.query.filter_by(user_id=current_user.id).one_or_none()
+    # Only report as verified if the user has actively re-verified
+    # their wallet during the current login session. This ensures
+    # page refresh keeps the wallet connected, but logout + re-login
+    # requires a fresh MetaMask reconnection.
+    session_reverified = session.get("wallet_reverified", False)
+    is_verified = bool(wallet_link and wallet_link.verified_at and session_reverified)
     return jsonify({
-        "address": wallet_link.address if wallet_link and wallet_link.verified_at else None,
-        "verified": bool(wallet_link and wallet_link.verified_at),
-        "verified_at": wallet_link.verified_at.isoformat() if wallet_link and wallet_link.verified_at else None,
+        "address": wallet_link.address if is_verified else None,
+        "verified": is_verified,
+        "verified_at": wallet_link.verified_at.isoformat() if is_verified else None,
     })
 
 
 @api_bp.route("/wallet/challenge", methods=["POST"])
-@csrf.exempt
 @login_required
 def wallet_challenge():
-    from models import WalletLink
-
-    payload = request.get_json(silent=True) or {}
-    raw_address = str(payload.get("address", "")).strip()
-    if not raw_address or not Web3.is_address(raw_address):
-        return jsonify({"ok": False, "error": "Invalid wallet address."}), 400
-
-    address = Web3.to_checksum_address(raw_address)
-    existing_by_address = WalletLink.query.filter_by(address=address).one_or_none()
-    if existing_by_address and existing_by_address.user_id != current_user.id:
-        return jsonify({"ok": False, "error": "This wallet address is already linked to another account."}), 409
-
-    nonce = secrets.token_hex(16)
-    issued_at = datetime.now(timezone.utc)
-    chain_id = int(current_app.config.get("ETH_CHAIN_ID", 11155111))
-    message = (
-        "DailyHelper Wallet Verification\n\n"
-        f"User ID: {current_user.id}\n"
-        f"Address: {address}\n"
-        f"Nonce: {nonce}\n"
-        f"Issued At: {issued_at.isoformat()}Z\n"
-        f"Domain: {request.host}"
-    )
-
-    wallet_link = WalletLink.query.filter_by(user_id=current_user.id).one_or_none()
-    if wallet_link and wallet_link.verified_at and wallet_link.address.lower() != address.lower():
-        if _has_active_paid_escrow_task(current_user.id):
-            return jsonify({"ok": False, "error": "存在进行中或仲裁中的付费 Escrow 任务，暂不能改绑钱包。"}), 409
-    if wallet_link is None:
-        wallet_link = WalletLink(user_id=current_user.id, address=address, challenge_nonce=nonce, challenge_issued_at=issued_at)
-        db.session.add(wallet_link)
-    else:
-        wallet_link.address = address
-        wallet_link.challenge_nonce = nonce
-        wallet_link.challenge_issued_at = issued_at
-        wallet_link.verified_at = None
-    db.session.commit()
-
-    return jsonify({"ok": True, "message": message, "chain_id": chain_id})
+    from wallet_service import challenge
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "JSON object required"}), 400
+    result, status = challenge(payload)
+    return jsonify(result), status
 
 
 @api_bp.route("/wallet/verify", methods=["POST"])
-@csrf.exempt
 @login_required
 def wallet_verify():
-    from models import WalletLink
-
-    payload = request.get_json(silent=True) or {}
-    raw_address = str(payload.get("address", "")).strip()
-    signature = str(payload.get("signature", "")).strip()
-    chain_id = int(current_app.config.get("ETH_CHAIN_ID", 11155111))
-
-    if not raw_address or not Web3.is_address(raw_address):
-        return jsonify({"ok": False, "error": "Invalid wallet address."}), 400
-    if not signature:
-        return jsonify({"ok": False, "error": "Signature is required."}), 400
-
-    address = Web3.to_checksum_address(raw_address)
-    wallet_link = WalletLink.query.filter_by(user_id=current_user.id).one_or_none()
-    if wallet_link is None:
-        return jsonify({"ok": False, "error": "No active challenge for this account."}), 400
-    if wallet_link.address != address:
-        return jsonify({"ok": False, "error": "Address does not match the active challenge."}), 400
-    if not wallet_link.challenge_nonce or not wallet_link.challenge_issued_at:
-        return jsonify({"ok": False, "error": "Challenge expired. Please reconnect wallet."}), 400
-    issued = wallet_link.challenge_issued_at
-    if issued.tzinfo is None:
-        issued = issued.replace(tzinfo=timezone.utc)
-    if datetime.now(timezone.utc) - issued > timedelta(minutes=10):
-        wallet_link.challenge_nonce = None
-        wallet_link.challenge_issued_at = None
-        db.session.commit()
-        return jsonify({"ok": False, "error": "Challenge expired. Please reconnect wallet."}), 400
-
-    # Reconstruct the exact same message string that was signed.
-    # SQLite strips timezone info, so we must re-attach UTC to get the
-    # same isoformat() output that /wallet/challenge produced.
-    issued_for_msg = wallet_link.challenge_issued_at
-    if issued_for_msg.tzinfo is None:
-        issued_for_msg = issued_for_msg.replace(tzinfo=timezone.utc)
-    challenge_message = (
-        "DailyHelper Wallet Verification\n\n"
-        f"User ID: {current_user.id}\n"
-        f"Address: {wallet_link.address}\n"
-        f"Nonce: {wallet_link.challenge_nonce}\n"
-        f"Issued At: {issued_for_msg.isoformat()}Z\n"
-        f"Domain: {request.host}"
-    )
-    try:
-        recovered = Account.recover_message(encode_defunct(text=challenge_message), signature=signature)
-    except Exception as e:  # noqa: BLE001
-        return jsonify({"ok": False, "error": f"Invalid signature: {e}"}), 400
-
-    if Web3.to_checksum_address(recovered) != wallet_link.address:
-        return jsonify({"ok": False, "error": "Signature does not match the wallet address."}), 400
-
-    wallet_link.verified_at = datetime.now(timezone.utc)
-    wallet_link.challenge_nonce = None
-    wallet_link.challenge_issued_at = None
-    db.session.commit()
-    try:
-        append_statement(kind="wallet_linked", payload={"address": wallet_link.address, "chain_id": chain_id}, user_id=current_user.id)
-        maybe_seal_block()
-    except Exception:  # noqa: BLE001
-        pass
-    return jsonify({"ok": True, "address": wallet_link.address, "verified_at": wallet_link.verified_at.isoformat()})
+    from wallet_service import verify
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "JSON object required"}), 400
+    result, status = verify(payload)
+    return jsonify(result), status
 
 
 @api_bp.route("/wallet/disconnect", methods=["POST"])
-@csrf.exempt
 @login_required
 def wallet_disconnect():
-    from models import WalletLink
-    wallet_link = WalletLink.query.filter_by(user_id=current_user.id).one_or_none()
-    if wallet_link is None:
-        return jsonify({"ok": True, "address": None})
-    if _has_active_paid_escrow_task(current_user.id):
-        return jsonify({"ok": False, "error": "存在进行中或仲裁中的付费 Escrow 任务，暂不能解绑钱包。"}), 409
-    removed_address = wallet_link.address
-    db.session.delete(wallet_link)
-    db.session.commit()
-    try:
-        append_statement(kind="wallet_unlinked", payload={"address": removed_address}, user_id=current_user.id)
-        maybe_seal_block()
-    except Exception:  # noqa: BLE001
-        pass
-    return jsonify({"ok": True, "address": None})
+    from wallet_service import disconnect
+    result, status = disconnect()
+    return jsonify(result), status
 
 
 # ── Web3 status ──────────────────────────────────────
 
-@api_bp.route("/web3", methods=["GET", "POST"])
+@api_bp.route("/web3", methods=["GET"])
 def web3_status():
     w3 = get_web3()
     ok = False
@@ -220,26 +103,6 @@ def web3_status():
     except Exception:
         signer_address = None
         signer_error = "Signer initialization failed."
-
-    if request.method == "POST":
-        anchor_text = str(request.form.get("anchor_text", "")).strip()
-        if not anchor_text:
-            flash("请输入需要上链的内容。", "error")
-        else:
-            try:
-                anchor_result = submit_anchor_transaction(anchor_text)
-                try:
-                    append_statement(
-                        kind="onchain_anchor_submitted",
-                        payload={"tx_hash": anchor_result.get("tx_hash"), "chain_id": anchor_result.get("chain_id"), "tx_status": anchor_result.get("status"), "tx_url": anchor_result.get("tx_url"), "payload_size": len(anchor_text)},
-                        user_id=getattr(current_user, "id", None) if current_user.is_authenticated else None,
-                    )
-                    maybe_seal_block()
-                except Exception:
-                    pass
-                flash(f"已提交链上交易: {anchor_result.get('tx_hash')}", "success")
-            except Exception as e:  # noqa: BLE001
-                flash(f"上链失败: {e}", "error")
 
     if w3 is not None:
         try:
@@ -282,90 +145,21 @@ def web3_balance():
 @api_bp.route("/api/submit-payment-address", methods=["POST"])
 @login_required
 def submit_payment_address():
-    from models import HelpRequest, HelpOffer, Payment
-    if getattr(current_user, "is_blacklisted", False):
-        flash("您的账号已被列入黑名单，无法操作。", "error")
-        return redirect(url_for("main.dashboard"))
-    request_id = request.form.get("request_id", type=int)
-    recipient_address = (request.form.get("recipient_address") or "").strip()
-    if not request_id or not recipient_address:
-        flash("请填写收款地址。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id or 0))
-    if not Web3.is_address(recipient_address):
-        flash("无效的以太坊地址格式，请检查后重新提交。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    recipient_address = Web3.to_checksum_address(recipient_address)
-    req_obj = HelpRequest.query.get_or_404(request_id)
-    if req_obj.status != "completed":
-        flash("任务尚未完成，无法提交收款地址。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    if not req_obj.price or req_obj.is_volunteer:
-        flash("该任务为免费/志愿服务，无需支付。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    completed_offer = HelpOffer.query.filter_by(request_id=req_obj.id, status="completed").first()
-    if not completed_offer or completed_offer.helper_id != current_user.id:
-        flash("只有该任务的帮助者才能提交收款地址。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    existing = Payment.query.filter_by(request_id=req_obj.id).first()
-    if existing:
-        flash("收款地址已提交过，无需重复操作。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    payment = Payment(request_id=req_obj.id, helper_id=current_user.id, requester_id=req_obj.user_id, recipient_address=recipient_address, amount=req_obj.price, status="address_submitted")
-    db.session.add(payment)
-    db.session.commit()
-    try:
-        append_statement(kind="payment_address_submitted", payload={"request_id": req_obj.id, "helper_id": current_user.id, "recipient_address": recipient_address, "amount": req_obj.price}, user_id=current_user.id)
-        maybe_seal_block()
-    except Exception:  # noqa: BLE001
-        pass
-    notify(req_obj.user_id, "payment_address_submitted", f"帮助者已提交收款地址，请前往「{req_obj.title[:40]}」进行转账支付。", url_for("features.request_detail", request_id=req_obj.id))
-    db.session.commit()
-    flash("收款地址已提交，等待求助者转账。", "success")
-    return redirect(url_for("features.request_detail", request_id=request_id))
+    from models import EscrowBinding
+    task_id = request.form.get("request_id", type=int)
+    if task_id and EscrowBinding.query.filter_by(task_id=task_id).first():
+        return "托管只能通过已核验的事件入账。", 409
+    return "历史手工支付入口已停止自动入账；请提交材料人工核对。", 410
 
 
 @api_bp.route("/api/record-payment", methods=["POST"])
 @login_required
 def record_payment():
-    from models import HelpRequest, Payment
-    request_id = request.form.get("request_id", type=int)
-    tx_hash = (request.form.get("tx_hash") or "").strip()
-    if not request_id or not tx_hash:
-        flash("请填写交易哈希。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id or 0))
-    if not (tx_hash.startswith("0x") and len(tx_hash) == 66):
-        flash("交易哈希格式不正确，应为 0x 开头的66位十六进制字符串。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    req_obj = HelpRequest.query.get_or_404(request_id)
-    if req_obj.user_id != current_user.id:
-        flash("只有求助者本人才能上传支付凭证。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    if req_obj.status != "completed":
-        flash("任务尚未完成。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    payment = Payment.query.filter_by(request_id=req_obj.id).first()
-    if not payment:
-        flash("帮助者尚未提交收款地址，无法上传支付凭证。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    if payment.status == "paid":
-        flash("该任务已完成支付，无需重复操作。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    if payment.status == "refunded":
-        flash("该任务已由仲裁退款给求助者，不能再上传支付凭证。", "error")
-        return redirect(url_for("features.request_detail", request_id=request_id))
-    payment.tx_hash = tx_hash
-    payment.status = "paid"
-    payment.paid_at = datetime.now(timezone.utc)
-    db.session.commit()
-    try:
-        append_statement(kind="payment_proof_uploaded", payload={"request_id": req_obj.id, "helper_id": payment.helper_id, "requester_id": current_user.id, "tx_hash": tx_hash, "amount": payment.amount, "recipient_address": payment.recipient_address}, user_id=current_user.id)
-        maybe_seal_block()
-    except Exception:  # noqa: BLE001
-        pass
-    notify(payment.helper_id, "payment_completed", f"求助者已完成转账并上传凭证，请前往「{req_obj.title[:40]}」查看。", url_for("features.request_detail", request_id=req_obj.id))
-    db.session.commit()
-    flash("支付凭证已上传成功！", "success")
-    return redirect(url_for("features.request_detail", request_id=request_id))
+    from models import EscrowBinding
+    task_id = request.form.get("request_id", type=int)
+    if task_id and EscrowBinding.query.filter_by(task_id=task_id).first():
+        return "托管只能通过已核验的事件入账。", 409
+    return "历史手工支付入口已停止自动入账；请提交材料人工核对。", 410
 
 
 # ── SBT ──────────────────────────────────────────────
@@ -376,7 +170,7 @@ def api_sbt_proof():
     from merkle_service import get_user_proof
     proof_data = get_user_proof(current_app._get_current_object(), current_user.id)
     if proof_data is None:
-        return jsonify({"error": "不满足 SBT 申领条件（需信誉≥20且已绑定钱包）"}), 400
+        return jsonify({"error": "没有匹配当前链上根的已确认快照，或资格已变化，请等待重新发布。"}), 400
     return jsonify(proof_data)
 
 
@@ -393,190 +187,106 @@ def api_sbt_status(address: str):
 # ── Escrow sync ──────────────────────────────────────
 
 @api_bp.post("/api/escrow/sync")
-@csrf.exempt
 @login_required
 def api_escrow_sync():
-    from models import HelpRequest, HelpOffer, WalletLink
-    data = request.get_json(silent=True) or {}
-    task_id = data.get("task_id")
-    action = data.get("action")
-    tx_hash = data.get("tx_hash", "")
-    outcome = (data.get("outcome") or "").strip()
-    chain_helper_address = None
-    chain_requester_address = None
-    recipient_address = (data.get("recipient_address") or "").strip()
-    if recipient_address and Web3.is_address(recipient_address):
-        recipient_address = Web3.to_checksum_address(recipient_address)
-    else:
-        recipient_address = None
-    if not task_id or not action:
-        return jsonify({"error": "task_id and action required"}), 400
-    req = HelpRequest.query.get(task_id)
-    if not req:
-        return jsonify({"error": "task not found"}), 404
-    if getattr(current_user, "is_blacklisted", False) and action in ("lock", "dispute"):
-        return jsonify({"error": "blacklisted users cannot start escrow or dispute actions"}), 403
-    if action in ("lock", "release", "dispute", "resolve") and (req.is_volunteer or not req.price):
-        return jsonify({"error": "escrow sync is only valid for paid tasks"}), 400
-    if action in ("lock", "release") and current_user.id != req.user_id:
-        return jsonify({"error": "only requester can sync this action"}), 403
-    if action == "dispute":
-        party_offer = HelpOffer.query.filter_by(request_id=req.id, helper_id=current_user.id).filter(HelpOffer.status.in_(("accepted", "completed"))).first()
-        if current_user.id != req.user_id and not party_offer:
-            return jsonify({"error": "only task parties can sync dispute"}), 403
-    if action in ("lock", "release", "dispute", "resolve"):
-        escrow_addr = current_app.config.get("ESCROW_CONTRACT_ADDRESS")
-        w3 = get_web3()
-        if not escrow_addr or w3 is None or not w3.is_connected():
-            return jsonify({"error": "cannot verify escrow state on-chain"}), 503
-        try:
-            escrow_abi = [{
-                "inputs": [{"internalType": "uint256", "name": "taskId", "type": "uint256"}],
-                "name": "getEscrow",
-                "outputs": [
-                    {"internalType": "address", "name": "requester", "type": "address"},
-                    {"internalType": "address", "name": "helper", "type": "address"},
-                    {"internalType": "uint256", "name": "amount", "type": "uint256"},
-                    {"internalType": "enum TaskEscrow.EscrowStatus", "name": "status", "type": "uint8"},
-                    {"internalType": "uint64", "name": "createdAt", "type": "uint64"},
-                    {"internalType": "uint64", "name": "resolvedAt", "type": "uint64"},
-                    {"internalType": "uint32", "name": "votesForHelper", "type": "uint32"},
-                    {"internalType": "uint32", "name": "votesForRequester", "type": "uint32"},
-                ],
-                "stateMutability": "view",
-                "type": "function",
-            }]
-            c = w3.eth.contract(address=Web3.to_checksum_address(escrow_addr), abi=escrow_abi)
-            chain_data = c.functions.getEscrow(int(task_id)).call()
-            chain_amount_wei = int(chain_data[2])
-            chain_status = int(chain_data[3])
-            chain_requester_address = Web3.to_checksum_address(chain_data[0])
-            chain_helper_address = Web3.to_checksum_address(chain_data[1])
-            # Only require requester wallet verification for lock action.
-            # For release/dispute/resolve the escrow already exists on-chain,
-            # so the backend should follow the chain as source of truth.
-            if action == "lock":
-                requester_wallet = WalletLink.query.filter_by(user_id=req.user_id).first()
-                if not requester_wallet or not requester_wallet.verified_at:
-                    return jsonify({"error": "requester has no verified wallet for escrow verification"}), 409
-                if requester_wallet.address.lower() != chain_requester_address.lower():
-                    return jsonify({"error": "escrow requester address does not match task requester wallet"}), 409
-            try:
-                expected_amount_wei = int(Web3.to_wei(Decimal(str(req.price)), "ether"))
-            except (InvalidOperation, ValueError) as e:
-                return jsonify({"error": f"invalid task price for escrow verification: {e}"}), 409
-            if chain_amount_wei != expected_amount_wei:
-                return jsonify({"error": "escrow amount does not match task price"}), 409
-            expected_status = {"lock": 1, "release": 2, "dispute": 3, "resolve": 4}[action]
-            if chain_status != expected_status:
-                return jsonify({"error": f"escrow on-chain status mismatch: expected {expected_status}, got {chain_status}"}), 409
-            votes_for_helper = int(chain_data[6])
-            votes_for_requester = int(chain_data[7])
-            if action == "release":
-                outcome = "helper"
-                recipient_address = chain_helper_address
-            elif action == "resolve":
-                if votes_for_helper > votes_for_requester:
-                    outcome = "helper"
-                    recipient_address = chain_helper_address
-                else:
-                    outcome = "requester"
-                    recipient_address = chain_requester_address
-        except Exception as e:
-            return jsonify({"error": f"failed to verify escrow state: {e}"}), 503
-    status_map = {"lock": "in_progress", "release": "completed", "dispute": "disputed", "resolve": "completed"}
-    if action == "resolve" and outcome in ("requester", "refund", "refund_requester"):
-        status_map["resolve"] = "cancelled"
-    new_status = status_map.get(action)
-    if not new_status:
-        return jsonify({"error": f"unknown action: {action}"}), 400
-    old_status = req.status
-    req.status = new_status
-    if action == "lock":
-        accepted_offer = None
-        if chain_helper_address:
-            chain_wallet = WalletLink.query.filter(WalletLink.address.ilike(chain_helper_address)).first()
-            if chain_wallet:
-                accepted_offer = HelpOffer.query.filter_by(request_id=req.id, helper_id=chain_wallet.user_id).filter(HelpOffer.status.in_(("pending", "accepted"))).first()
-        if not accepted_offer:
-            accepted_offer = HelpOffer.query.filter_by(request_id=req.id, status="accepted").first()
-        if accepted_offer:
-            notify(accepted_offer.helper_id, "escrow_locked", f"求助「{req.title[:30]}」的赏金已锁定到智能合约。", url_for("features.request_detail", request_id=req.id))
-            HelpOffer.query.filter_by(request_id=req.id, status="pending").filter(HelpOffer.id != accepted_offer.id).update({"status": "rejected"})
-            accepted_offer.status = "accepted"
-        else:
-            return jsonify({"error": "no matching offer for on-chain helper"}), 409
-    if action in ("release", "resolve"):
-        from models import Payment, WalletLink
-        existing_pay = Payment.query.filter_by(request_id=req.id).first()
-        offer = None
-        if chain_helper_address:
-            chain_wallet = WalletLink.query.filter(WalletLink.address.ilike(chain_helper_address)).first()
-            if chain_wallet:
-                offer = HelpOffer.query.filter_by(request_id=req.id, helper_id=chain_wallet.user_id).first()
-        if not offer:
-            offer = HelpOffer.query.filter_by(request_id=req.id, status="accepted").first()
-        if not offer:
-            offer = HelpOffer.query.filter_by(request_id=req.id, status="completed").first()
-        if not offer and existing_pay:
-            offer = HelpOffer.query.filter_by(request_id=req.id, helper_id=existing_pay.helper_id).first()
-        if not offer:
-            offer = HelpOffer.query.filter_by(request_id=req.id, status="pending").first()
-        if offer:
-            helper_wins = action == "release" or outcome in ("helper", "pay_helper")
-            requester_wins = action == "resolve" and outcome in ("requester", "refund", "refund_requester")
-            helper_wallet = WalletLink.query.filter_by(user_id=offer.helper_id).first()
-            requester_wallet = WalletLink.query.filter_by(user_id=req.user_id).first()
-            helper_addr = recipient_address if helper_wins and recipient_address else (helper_wallet.address if helper_wallet else "0x0000000000000000000000000000000000000000")
-            refund_addr = recipient_address if requester_wins and recipient_address else (requester_wallet.address if requester_wallet else "0x0000000000000000000000000000000000000000")
-            offer.status = "completed" if helper_wins else "rejected"
-            if requester_wins and existing_pay:
-                existing_pay.status = "refunded"
-                existing_pay.tx_hash = tx_hash or existing_pay.tx_hash
-                existing_pay.recipient_address = refund_addr
-                existing_pay.paid_at = datetime.now(timezone.utc)
-            elif requester_wins and req.price:
-                pay = Payment(
-                    request_id=req.id,
-                    helper_id=offer.helper_id,
-                    requester_id=req.user_id,
-                    recipient_address=refund_addr,
-                    amount=req.price,
-                    tx_hash=tx_hash or None,
-                    status="refunded",
-                    paid_at=datetime.now(timezone.utc),
-                )
-                db.session.add(pay)
-            elif helper_wins and existing_pay:
-                existing_pay.status = "paid"
-                existing_pay.tx_hash = tx_hash or existing_pay.tx_hash
-                existing_pay.recipient_address = helper_addr
-                existing_pay.paid_at = existing_pay.paid_at or datetime.now(timezone.utc)
-            elif helper_wins and req.price:
-                pay = Payment(
-                    request_id=req.id,
-                    helper_id=offer.helper_id,
-                    requester_id=req.user_id,
-                    recipient_address=helper_addr,
-                    amount=req.price,
-                    tx_hash=tx_hash or None,
-                    status="paid",
-                    paid_at=datetime.now(timezone.utc),
-                )
-                db.session.add(pay)
-    db.session.commit()
+    from escrow_service import sync
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "JSON object required"}), 400
+    result, status = sync(payload)
+    return jsonify(result), status
+
+
+@api_bp.post("/api/escrow/lock-intent")
+@login_required
+def api_escrow_lock_intent():
+    from escrow_service import prepare_lock, EvidenceError
+    payload = request.get_json(silent=True)
+    if (not isinstance(payload, dict) or not isinstance(payload.get("task_id"), int) or isinstance(payload.get("task_id"), bool)
+            or not isinstance(payload.get("offer_id"), int) or isinstance(payload.get("offer_id"), bool)
+            or not isinstance(payload.get("expected_amount_wei"), str)
+            or not payload["expected_amount_wei"].isdigit()):
+        return jsonify({"error": "task_id, offer_id and expected_amount_wei are required"}), 400
     try:
-        append_statement(kind=f"escrow_{action}", payload={"task_id": task_id, "action": action, "outcome": outcome, "recipient_address": recipient_address, "tx_hash": tx_hash, "old_status": old_status, "new_status": new_status, "user_id": current_user.id}, user_id=current_user.id)
-        maybe_seal_block()
+        return jsonify(prepare_lock(payload["task_id"], payload["offer_id"], payload["expected_amount_wei"]))
+    except EvidenceError as error:
+        return jsonify({"error": error.message}), error.status
     except Exception:
-        pass
-    if action == "dispute":
-        try:
-            notify_gold_holders(req.id, req.title, exclude_user_id=current_user.id)
-            db.session.commit()
-        except Exception:
-            pass
-    return jsonify({"success": True, "new_status": new_status})
+        return jsonify({"error": "Lock intent could not be committed"}), 503
+
+
+@api_bp.post("/api/escrow/lock-intent/<int:task_id>/broadcast")
+@login_required
+def api_escrow_lock_broadcast(task_id):
+    from escrow_service import record_lock_broadcast, EvidenceError
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("tx_hash"), str):
+        return jsonify({"error": "tx_hash is required"}), 400
+    try:
+        return jsonify(record_lock_broadcast(task_id, payload["tx_hash"]))
+    except EvidenceError as error:
+        return jsonify({"error": error.message}), error.status
+    except Exception:
+        return jsonify({"error": "Lock transaction hash could not be recorded"}), 503
+
+
+@api_bp.get("/api/escrow/context/<int:task_id>")
+@login_required
+def api_escrow_context(task_id):
+    from models import HelpRequest, HelpOffer
+    from escrow_service import context, EvidenceError
+    task = HelpRequest.query.get_or_404(task_id)
+    from models import EscrowBinding
+    binding = EscrowBinding.query.filter_by(task_id=task.id).first()
+    allowed = {task.user_id}
+    if binding:
+        allowed.add(binding.helper_id)
+    elif HelpOffer.query.filter_by(request_id=task.id, helper_id=current_user.id).first():
+        allowed.add(current_user.id)
+    full_view = current_user.id in allowed or current_user.user_type == "admin"
+    # The hall needs only a locator for an active dispute. Chain eligibility
+    # is checked separately by the wallet UI and by TaskEscrow itself.
+    if not full_view and not (
+        current_user.reputation_score >= ARBITRATION_MIN_SCORE
+        and task.status == "disputed" and not task.is_volunteer and (task.price or 0) > 0
+        and binding and binding.lock_state == "confirmed" and binding.chain_status == 3
+        and binding.payment_id is None
+    ):
+        return jsonify({"error": "当前账号不能查看该任务的托管信息。"}), 403
+    try:
+        data = context(task)
+        if not full_view:
+            fields = ("protocol", "bound", "chain_id", "contract_address", "escrow_id")
+            data = {field: data[field] for field in fields}
+        response = jsonify(data)
+        response.cache_control.no_store = True
+        return response
+    except EvidenceError as error:
+        return jsonify({"error": error.message}), error.status
+
+
+@api_bp.get("/api/escrow/receipt/<int:task_id>")
+@login_required
+def api_escrow_receipt(task_id):
+    from models import HelpRequest, EscrowBinding, EscrowSyncEvent, Payment
+    task = HelpRequest.query.get_or_404(task_id)
+    binding = EscrowBinding.query.filter_by(task_id=task.id).first()
+    if not binding:
+        return jsonify({"error": "没有 V3 核验凭证；旧数据需要人工核对。"}), 409
+    if current_user.id not in (binding.requester_id, binding.helper_id) and current_user.user_type != "admin":
+        return jsonify({"error": "Only task parties or administrators may view the receipt"}), 403
+    event = EscrowSyncEvent.query.filter(EscrowSyncEvent.binding_id == binding.id,
+        EscrowSyncEvent.action.in_(("release", "resolve", "timeout"))).order_by(EscrowSyncEvent.id.desc()).first()
+    if not event:
+        return jsonify({"settled": False, "status": task.status})
+    payment = db.session.get(Payment, binding.payment_id) if binding.payment_id else None
+    recipient = binding.helper_address if event.outcome == "helper" else binding.requester_address
+    expected_status = "paid" if event.outcome == "helper" else "refunded"
+    if not payment or payment.status != expected_status or payment.tx_hash != event.tx_hash or payment.recipient_address != recipient:
+        return jsonify({"error": "凭证与账目不一致，需要人工核对。"}), 409
+    return jsonify({"settled": True, "status": payment.status, "recipient": recipient,
+        "payout_wei": event.payout_wei, "tx_hash": event.tx_hash, "block_number": event.block_number,
+        "block_hash": event.block_hash, "action":event.action, "verification": "verified_at_booking"})
 
 
 # ── Contracts config ──────────────────────────────────
@@ -586,8 +296,8 @@ def api_contracts_config():
     return jsonify({
         "sbt_contract": current_app.config.get("SBT_CONTRACT_ADDRESS", ""),
         "escrow_contract": current_app.config.get("ESCROW_CONTRACT_ADDRESS", ""),
+        "escrow_protocol": 3,
         "chain_id": int(current_app.config.get("ETH_CHAIN_ID", 11155111)),
-        "rpc_url": current_app.config.get("ETH_RPC_URL", ""),
         "explorer_base": current_app.config.get("ETH_EXPLORER_TX_BASE_URL", ""),
     })
 
@@ -598,8 +308,8 @@ def api_contracts_config():
 @login_required
 def arbitration_hall():
     from models import HelpRequest, DisputeEvidence
-    if current_user.reputation_score < 80:
-        flash("仲裁大厅需要信誉分达到 80（金牌）才能进入。", "info")
+    if current_user.reputation_score < ARBITRATION_MIN_SCORE:
+        flash(f"信誉分达到 {ARBITRATION_MIN_SCORE} 分后可进入仲裁大厅。", "info")
         return redirect(url_for("main.dashboard"))
     disputed = HelpRequest.query.filter_by(status="disputed").order_by(HelpRequest.created_at.desc()).all()
     evidence_map = {}
@@ -615,7 +325,6 @@ def arbitration_hall():
         escrow_address=current_app.config.get("ESCROW_CONTRACT_ADDRESS", ""),
         sbt_address=current_app.config.get("SBT_CONTRACT_ADDRESS", ""),
         chain_id=int(current_app.config.get("ETH_CHAIN_ID", 11155111)),
-        rpc_url=current_app.config.get("ETH_RPC_URL", ""),
         vote_threshold=int(current_app.config.get("DAO_VOTE_THRESHOLD", 1)),
     )
 

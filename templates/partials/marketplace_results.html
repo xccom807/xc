@@ -3,12 +3,12 @@
     {% for r in items %}
       <div class="mp-card">
         <div class="mp-card__head">
-          <div class="avatar"></div>
+          <div class="avatar">{{ (r.user.full_name or r.user.username)[0] if r.user else '?' }}</div>
           <div>
             <strong>{{ r.user.username if r.user else 'User' }}</strong>
             <div class="muted" style="font-size:.85rem;">{{ r.location or '远程/任意地点' }}</div>
           </div>
-          <span class="badge {{ r.status }}" style="margin-left:auto;">{{ r.status|capitalize }}</span>
+          <span class="badge {{ r.status }}" style="margin-left:auto;">{{ '待匹配' if r.status == 'open' else r.status }}</span>
         </div>
         <h3>{{ r.title }}</h3>
         <p class="muted">{{ r.description[:160] }}{% if r.description|length > 160 %}...{% endif %}</p>
@@ -18,7 +18,7 @@
           {% if r.is_volunteer %}
             <span class="tag volunteer"><i class="fa-solid fa-hand-holding-heart"></i> 志愿服务</span>
           {% elif r.price is not none %}
-            <span class="tag price"><i class="fa-solid fa-coins"></i> {{ '%.2f'|format(r.price) }}</span>
+            <span class="tag price"><i class="fa-solid fa-coins"></i> {{ '%.2f'|format(r.price) }} ETH</span>
           {% endif %}
         </div>
         <div class="actions">
@@ -35,7 +35,7 @@
          hx-get="{{ url_for('marketplace', page=pagination.prev_num, **filters) }}"
          hx-target="#marketplace-results" hx-swap="innerHTML">上一页</a>
     {% else %}
-      <span class="btn secondary" style="opacity:.6; pointer-events:none;">上一页</span>
+      <span class="btn secondary" aria-disabled="true">上一页</span>
     {% endif %}
     <span class="muted">第 {{ pagination.page }} 页，共 {{ pagination.pages }} 页</span>
     {% if pagination.has_next %}
@@ -44,7 +44,7 @@
          hx-get="{{ url_for('marketplace', page=pagination.next_num, **filters) }}"
          hx-target="#marketplace-results" hx-swap="innerHTML">下一页</a>
     {% else %}
-      <span class="btn secondary" style="opacity:.6; pointer-events:none;">下一页</span>
+      <span class="btn secondary" aria-disabled="true">下一页</span>
     {% endif %}
   </div>
 {% else %}

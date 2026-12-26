@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /**
  * @title ReputationSBT — 灵魂绑定信誉代币
@@ -19,7 +20,7 @@ import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
  *
  *      Transfer 被禁止（灵魂绑定）——重写 _update 拒绝除 Mint/Burn 之外的转移。
  */
-contract ReputationSBT is ERC721, Ownable {
+contract ReputationSBT is ERC721, Ownable, ReentrancyGuard {
 
     // ─── 枚举与结构体 ────────────────────────────────────────
 
@@ -36,6 +37,9 @@ contract ReputationSBT is ERC721, Ownable {
 
     /// @notice 当前有效的 Merkle Root，由管理员通过 updateMerkleRoot 设置。
     bytes32 public merkleRoot;
+    /// @notice Monotonic publication version; a revoked proof cannot restore at the same version.
+    uint64 public rootVersion;
+    mapping(address => uint64) public revokedAtRootVersion;
 
     /// @notice 自增 TokenId 计数器
     uint256 private _nextTokenId;
@@ -54,6 +58,8 @@ contract ReputationSBT is ERC721, Ownable {
     // ─── 事件 ────────────────────────────────────────────────
 
     event MerkleRootUpdated(bytes32 indexed newRoot, uint256 timestamp);
+    event RootVersionPublished(bytes32 indexed root, uint64 indexed version);
+    event SBTRevoked(address indexed holder, uint256 indexed tokenId, bytes32 reasonHash, address indexed revokedBy, uint64 rootVersion);
     event SBTMinted(address indexed to, uint256 indexed tokenId, Tier tier, uint64 score);
     event SBTUpgraded(address indexed holder, uint256 indexed tokenId, Tier oldTier, Tier newTier, uint64 newScore);
     event ThresholdsUpdated(uint64 bronze, uint64 silver, uint64 gold);
@@ -71,6 +77,8 @@ contract ReputationSBT is ERC721, Ownable {
     //  管理员函数 (Owner Only)
     // ═════════════════════════════════════════════════════════
 
+    function protocolVersion() external pure returns (uint256) { return 3; }
+
     /**
      * @notice 管理员上传新的 Merkle Root。
      * @dev 后端通过 merkle_service.py 计算所有合格用户 (address, score) 的 Merkle Tree，
@@ -79,7 +87,28 @@ contract ReputationSBT is ERC721, Ownable {
     function updateMerkleRoot(bytes32 _newRoot) external onlyOwner {
         require(_newRoot != bytes32(0), "SBT: root cannot be zero");
         merkleRoot = _newRoot;
+        rootVersion++;
         emit MerkleRootUpdated(_newRoot, block.timestamp);
+        emit RootVersionPublished(_newRoot, rootVersion);
+    }
+
+    /// @notice Revocation changes future eligibility, never historical escrow vote counts.
+    function revokeSBT(address holder, bytes32 reasonHash) external onlyOwner nonReentrant {
+        _revokeSBT(holder, reasonHash);
+    }
+
+    function renounceSBT(bytes32 reasonHash) external nonReentrant {
+        _revokeSBT(msg.sender, reasonHash);
+    }
+
+    function _revokeSBT(address holder, bytes32 reasonHash) internal {
+        uint256 tokenId = sbtOf[holder];
+        require(tokenId != 0, "SBT: no active credential");
+        require(reasonHash != bytes32(0), "SBT: reason hash required");
+        delete sbtOf[holder];
+        revokedAtRootVersion[holder] = rootVersion;
+        _burn(tokenId);
+        emit SBTRevoked(holder, tokenId, reasonHash, msg.sender, rootVersion);
     }
 
     /**
@@ -107,7 +136,8 @@ contract ReputationSBT is ERC721, Ownable {
      *   2. 若用户尚无 SBT → Mint 新代币
      *   3. 若用户已有 SBT → 检查新等级是否高于旧等级，若是则升级
      */
-    function mintOrUpgradeSBT(uint64 score, bytes32[] calldata proof) external {
+    function mintOrUpgradeSBT(uint64 score, bytes32[] calldata proof) external nonReentrant {
+        require(rootVersion > revokedAtRootVersion[msg.sender], "SBT: later root version required");
         // ── 1. Merkle 验证 ──
         bytes32 leaf = keccak256(abi.encodePacked(msg.sender, score));
         require(MerkleProof.verify(proof, merkleRoot, leaf), "SBT: invalid Merkle proof");
@@ -120,8 +150,6 @@ contract ReputationSBT is ERC721, Ownable {
         if (existingTokenId == 0) {
             // ── 2. 首次 Mint ──
             uint256 tokenId = _nextTokenId++;
-            _safeMint(msg.sender, tokenId);
-
             sbtOf[msg.sender] = tokenId;
             sbtData[tokenId] = SBTData({
                 tier:      newTier,
@@ -129,6 +157,8 @@ contract ReputationSBT is ERC721, Ownable {
                 mintedAt:  uint64(block.timestamp),
                 updatedAt: uint64(block.timestamp)
             });
+
+            _safeMint(msg.sender, tokenId);
 
             emit SBTMinted(msg.sender, tokenId, newTier, score);
         } else {

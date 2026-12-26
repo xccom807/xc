@@ -1,0 +1,258 @@
+erDiagram
+    ADMIN_RESOLUTION_NOTES {
+        int id PK
+        int task_id FK
+        int admin_id FK
+        string request_key UK
+        string outcome
+        string reason
+        datetime created_at
+    }
+    APPEALS {
+        int id PK
+        int user_id FK
+        string reason
+        string status
+        string admin_reply NULL
+        datetime created_at
+        datetime resolved_at NULL
+    }
+    BLOCKS {
+        int id PK
+        int index UK
+        string prev_hash NULL
+        string hash
+        int hash_version
+        datetime created_at
+    }
+    CHATBOT_MESSAGES {
+        int id PK
+        int user_id FK
+        string role
+        string content
+        datetime created_at
+    }
+    DISPUTE_EVIDENCES {
+        int id PK
+        int task_id FK
+        int user_id FK
+        string content
+        string file_path NULL
+        string storage_key UK NULL
+        datetime created_at
+    }
+    ESCROW_BINDINGS {
+        int id PK
+        int task_id FK UK
+        int offer_id FK
+        int requester_id FK
+        int helper_id FK
+        int chain_id
+        string contract_address
+        string escrow_key
+        string requester_address
+        string helper_address
+        string amount_wei
+        int chain_status
+        int payment_id FK UK NULL
+        string lock_state
+        string lock_tx_hash NULL
+    }
+    ESCROW_SYNC_EVENTS {
+        int id PK
+        int binding_id FK
+        int chain_id
+        string contract_address
+        string tx_hash
+        int log_index
+        int block_number
+        string block_hash
+        string action
+        string outcome NULL
+        string payout_wei NULL
+        datetime created_at
+    }
+    FLAGS {
+        int id PK
+        string content_type
+        int content_id
+        int reporter_id FK NULL
+        string reason NULL
+        string status
+        datetime created_at
+    }
+    HELP_OFFERS {
+        int id PK
+        int request_id FK
+        int helper_id FK
+        string message NULL
+        string status
+        datetime created_at
+    }
+    HELP_REQUESTS {
+        int id PK
+        int user_id FK
+        string title
+        string description
+        string category NULL
+        string location NULL
+        string time_needed NULL
+        float price NULL
+        boolean is_volunteer
+        string status
+        datetime created_at
+    }
+    MERKLE_SNAPSHOTS {
+        int id PK
+        string root
+        json members
+        int chain_id
+        string contract_address
+        string status
+        string tx_hash NULL
+        int block_number NULL
+        string block_hash NULL
+        datetime created_at
+    }
+    MESSAGES {
+        int id PK
+        int sender_id FK
+        int receiver_id FK
+        string content
+        boolean is_read
+        datetime created_at
+    }
+    NOTIFICATIONS {
+        int id PK
+        int user_id FK
+        string kind
+        string message
+        string link NULL
+        boolean is_read
+        datetime created_at
+    }
+    PASSWORD_RESET_TOKENS {
+        int id PK
+        int user_id FK
+        string token UK
+        string token_format
+        boolean used
+        datetime created_at
+    }
+    PAYMENTS {
+        int id PK
+        int request_id FK
+        int helper_id FK
+        int requester_id FK
+        string recipient_address
+        float amount
+        string tx_hash NULL
+        string status
+        datetime address_submitted_at
+        datetime paid_at NULL
+    }
+    REVIEWS {
+        int id PK
+        int request_id FK
+        int reviewer_id FK
+        int reviewee_id FK
+        int rating
+        string comment NULL
+        datetime created_at
+    }
+    SCHEMA_STATE {
+        int id PK
+        int version
+    }
+    STATEMENTS {
+        int id PK
+        string kind
+        json payload
+        int user_id FK NULL
+        datetime created_at
+        int block_id FK NULL
+    }
+    USERS {
+        int id PK
+        string username UK
+        string email UK
+        string password_hash
+        int auth_version
+        datetime disabled_at NULL
+        string full_name NULL
+        string phone NULL
+        string location NULL
+        float latitude NULL
+        float longitude NULL
+        string user_type
+        boolean is_blacklisted
+        string blacklist_reason NULL
+        float reputation_score
+        datetime created_at
+        string bio NULL
+        string skills NULL
+        string avatar_url NULL
+    }
+    WALLET_CHALLENGES {
+        int user_id PK FK
+        string address
+        string nonce
+        string message
+        datetime issued_at
+    }
+    WALLET_CLAIM_QUARANTINE {
+        int id PK
+        int original_id
+        int user_id
+        string address
+        string reason
+        json original_record
+    }
+    WALLET_LINKS {
+        int id PK
+        int user_id FK UK
+        string address UK
+        string challenge_nonce NULL
+        datetime challenge_issued_at NULL
+        datetime verified_at NULL
+        datetime created_at
+        datetime updated_at
+    }
+    BLOCKS o|--o{ STATEMENTS : "block_id"
+    ESCROW_BINDINGS ||--o{ ESCROW_SYNC_EVENTS : "binding_id"
+    HELP_OFFERS ||--o{ ESCROW_BINDINGS : "offer_id"
+    HELP_REQUESTS ||--o{ ADMIN_RESOLUTION_NOTES : "task_id"
+    HELP_REQUESTS ||--o{ DISPUTE_EVIDENCES : "task_id"
+    HELP_REQUESTS ||--o{ ESCROW_BINDINGS : "task_id"
+    HELP_REQUESTS ||--o{ HELP_OFFERS : "request_id"
+    HELP_REQUESTS ||--o{ PAYMENTS : "request_id"
+    HELP_REQUESTS ||--o{ REVIEWS : "request_id"
+    PAYMENTS o|--o{ ESCROW_BINDINGS : "payment_id"
+    USERS o|--o{ FLAGS : "reporter_id"
+    USERS o|--o{ STATEMENTS : "user_id"
+    USERS ||--o{ ADMIN_RESOLUTION_NOTES : "admin_id"
+    USERS ||--o{ APPEALS : "user_id"
+    USERS ||--o{ CHATBOT_MESSAGES : "user_id"
+    USERS ||--o{ DISPUTE_EVIDENCES : "user_id"
+    USERS ||--o{ ESCROW_BINDINGS : "helper_id"
+    USERS ||--o{ ESCROW_BINDINGS : "requester_id"
+    USERS ||--o{ HELP_OFFERS : "helper_id"
+    USERS ||--o{ HELP_REQUESTS : "user_id"
+    USERS ||--o{ MESSAGES : "receiver_id"
+    USERS ||--o{ MESSAGES : "sender_id"
+    USERS ||--o{ NOTIFICATIONS : "user_id"
+    USERS ||--o{ PASSWORD_RESET_TOKENS : "user_id"
+    USERS ||--o{ PAYMENTS : "helper_id"
+    USERS ||--o{ PAYMENTS : "requester_id"
+    USERS ||--o{ REVIEWS : "reviewee_id"
+    USERS ||--o{ REVIEWS : "reviewer_id"
+    USERS ||--o{ WALLET_CHALLENGES : "user_id"
+    USERS ||--o{ WALLET_LINKS : "user_id"
+
+    %% Composite unique constraints
+    %% escrow_bindings(chain_id, contract_address, escrow_key)
+    %% escrow_sync_events(chain_id, contract_address, tx_hash, log_index)
+    %% merkle_snapshots(chain_id, contract_address, tx_hash)
+    %% reviews(request_id, reviewer_id)
+
+    %% Generated from schema_v3/0001.sql; this describes the repair copy, not runtime evidence.

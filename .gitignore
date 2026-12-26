@@ -49,3 +49,24 @@ gocore-windows-x86_64.exe
 
 # Node dependencies
 node_modules/
+!.env.example
+
+# Local instances, screenshots, tests and credentials
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-*
+instance/
+runtime-demo/
+private/
+private-evidence/
+static/uploads/
+*.bak*
+.claude/
+screenshot_demo*
+LOCAL_DEMO_ACCESS*
+.test-output/
+.venv/
+venv/

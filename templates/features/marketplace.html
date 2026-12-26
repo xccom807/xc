@@ -64,28 +64,16 @@
     </aside>
 
     <section class="results">
-      <div class="hero">
+      <div class="card line market-heading">
         <h2>互助广场</h2>
-        <p class="muted">浏览公开的求助并提供你的帮助，包含付费任务与志愿服务。</p>
+        {% if vol_stats %}
+        <div class="vol-totals">
+          <span><b>{{ vol_stats.est_hours }}</b>志愿贡献时长</span>
+          <span><b>{{ vol_stats.people_helped }}</b>已帮助人数</span>
+          <span><b>{{ vol_stats.active_volunteers }}</b>活跃志愿者</span>
+        </div>
+        {% endif %}
       </div>
-
-      {% if vol_stats %}
-      <div style="display:flex; gap:1rem; margin-bottom:1.2rem; flex-wrap:wrap;">
-        <div class="card" style="flex:1; min-width:120px; text-align:center; padding:0.8rem;">
-          <div style="font-size:1.3rem; font-weight:700; color:var(--accent);">{{ vol_stats.est_hours }}</div>
-          <div class="muted" style="font-size:0.75rem;">志愿贡献时长</div>
-        </div>
-        <div class="card" style="flex:1; min-width:120px; text-align:center; padding:0.8rem;">
-          <div style="font-size:1.3rem; font-weight:700; color:var(--success);">{{ vol_stats.people_helped }}</div>
-          <div class="muted" style="font-size:0.75rem;">已帮助人数</div>
-        </div>
-        <div class="card" style="flex:1; min-width:120px; text-align:center; padding:0.8rem;">
-          <div style="font-size:1.3rem; font-weight:700; color:var(--accent-2);">{{ vol_stats.active_volunteers }}</div>
-          <div class="muted" style="font-size:0.75rem;">活跃志愿者</div>
-        </div>
-      </div>
-      {% endif %}
-
       <div id="marketplace-results">
         {% include 'partials/marketplace_results.html' %}
       </div>

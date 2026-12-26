@@ -11,6 +11,7 @@ interface IReputationSBT {
     enum Tier { None, Bronze, Silver, Gold }
     function tierOf(address account) external view returns (Tier);
     function hasMinTier(address account, Tier minTier) external view returns (bool);
+    function protocolVersion() external view returns (uint256);
 }
 
 /**
@@ -41,7 +42,8 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
         Locked,     // 资金已锁定
         Completed,  // 求助者确认完成，资金已释放给帮助者
         Disputed,   // 争议中，等待仲裁投票
-        Resolved    // 仲裁完成，资金已按投票结果划转
+        Resolved,   // 仲裁完成，资金已按投票结果划转
+        TimedOut    // 到期后全额退回原求助者，免手续费
     }
 
     enum VoteChoice {
@@ -78,16 +80,24 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
 
     /// @notice taskId => voter => VoteChoice （防止重复投票）
     mapping(uint256 => mapping(address => VoteChoice)) public votes;
+    // Frozen when a dispute is raised. Admin changes affect future disputes only.
+    mapping(uint256 => uint32) public disputeThresholds;
+    mapping(uint256 => VoteChoice) public settlementOutcomes;
 
     /// @notice 平台手续费率（基点，10000 = 100%）。默认 0 = 无手续费。
     uint256 public feeBasisPoints;
 
     /// @notice 累积手续费余额（可由 Owner 提取）
     uint256 public accumulatedFees;
+    uint256 public constant LOCKED_TIMEOUT = 7 days;
+    uint256 public constant DISPUTE_TIMEOUT = 14 days;
+    mapping(uint256 => uint256) public escrowFeeBasisPoints;
+    mapping(uint256 => uint64) public releaseDeadlines;
+    mapping(uint256 => uint64) public disputeDeadlines;
 
     // ─── 事件 ────────────────────────────────────────────────
 
-    event EscrowCreated(uint256 indexed taskId, address indexed requester, address indexed helper, uint256 amount);
+    event EscrowCreated(uint256 indexed escrowId, address indexed requester, address indexed helper, uint256 amount, uint256 taskId);
     event EscrowReleased(uint256 indexed taskId, address indexed helper, uint256 amount);
     event DisputeRaised(uint256 indexed taskId, address indexed raisedBy);
     event VoteCast(uint256 indexed taskId, address indexed voter, VoteChoice choice);
@@ -95,6 +105,8 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
     event VoteThresholdUpdated(uint32 oldThreshold, uint32 newThreshold);
     event FeeBasisPointsUpdated(uint256 oldFee, uint256 newFee);
     event FeesWithdrawn(address indexed to, uint256 amount);
+    event EscrowTermsFrozen(uint256 indexed taskId, uint256 feeBasisPoints, uint64 releaseDeadline);
+    event EscrowTimedOut(uint256 indexed taskId, address indexed requester, uint256 payoutAmount, bool disputed, uint64 deadline);
 
     // ─── 构造函数 ────────────────────────────────────────────
 
@@ -106,6 +118,7 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
         Ownable(msg.sender)
     {
         require(_sbtContract != address(0), "Escrow: SBT address cannot be zero");
+        require(_sbtContract.code.length > 0 && IReputationSBT(_sbtContract).protocolVersion() == 3, "Escrow: SBT V3 required");
         require(_voteThreshold > 0, "Escrow: threshold must be > 0");
         sbtContract   = IReputationSBT(_sbtContract);
         voteThreshold = _voteThreshold;
@@ -127,7 +140,7 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
         feeBasisPoints = _newFee;
     }
 
-    function withdrawFees(address payable _to) external onlyOwner {
+    function withdrawFees(address payable _to) external onlyOwner nonReentrant {
         uint256 amount = accumulatedFees;
         require(amount > 0, "Escrow: no fees to withdraw");
         accumulatedFees = 0;
@@ -138,12 +151,19 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
 
     function updateSBTContract(address _newSBT) external onlyOwner {
         require(_newSBT != address(0), "Escrow: SBT address cannot be zero");
+        require(_newSBT.code.length > 0 && IReputationSBT(_newSBT).protocolVersion() == 3, "Escrow: SBT V3 required");
         sbtContract = IReputationSBT(_newSBT);
     }
 
     // ═════════════════════════════════════════════════════════
     //  求助者函数
     // ═════════════════════════════════════════════════════════
+
+    function protocolVersion() external pure returns (uint256) { return 3; }
+
+    function escrowKey(address requester, uint256 taskId) public view returns (uint256) {
+        return uint256(keccak256(abi.encode(block.chainid, address(this), requester, taskId)));
+    }
 
     /**
      * @notice 求助者接受提议时调用：锁定 ETH 到合约。
@@ -157,9 +177,12 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
         require(msg.value > 0, "Escrow: must send ETH");
         require(helper != address(0), "Escrow: helper cannot be zero");
         require(helper != msg.sender, "Escrow: cannot escrow to yourself");
-        require(escrows[taskId].status == EscrowStatus.None, "Escrow: already exists for this task");
+        uint256 key = escrowKey(msg.sender, taskId);
+        require(escrows[key].status == EscrowStatus.None, "Escrow: already exists for this task");
+        releaseDeadlines[key] = _deadline(LOCKED_TIMEOUT);
+        escrowFeeBasisPoints[key] = feeBasisPoints;
 
-        escrows[taskId] = Escrow({
+        escrows[key] = Escrow({
             taskId:            taskId,
             requester:         msg.sender,
             helper:            helper,
@@ -171,7 +194,8 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
             votesForRequester: 0
         });
 
-        emit EscrowCreated(taskId, msg.sender, helper, msg.value);
+        emit EscrowCreated(key, msg.sender, helper, msg.value, taskId);
+        emit EscrowTermsFrozen(key, escrowFeeBasisPoints[key], releaseDeadlines[key]);
     }
 
     /**
@@ -182,11 +206,13 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
         Escrow storage e = escrows[taskId];
         require(e.status == EscrowStatus.Locked, "Escrow: not in Locked state");
         require(msg.sender == e.requester, "Escrow: only requester can release");
+        require(block.timestamp < releaseDeadlines[taskId], "Escrow: lock expired");
 
         e.status     = EscrowStatus.Completed;
+        settlementOutcomes[taskId] = VoteChoice.PayHelper;
         e.resolvedAt = uint64(block.timestamp);
 
-        uint256 payout = _deductFee(e.amount);
+        uint256 payout = _deductFee(taskId, e.amount);
         (bool ok, ) = e.helper.call{value: payout}("");
         require(ok, "Escrow: transfer to helper failed");
 
@@ -201,15 +227,18 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
      * @notice 求助者或帮助者发起争议。
      * @dev 只有 Locked 状态的 Escrow 才能发起争议。
      */
-    function raiseDispute(uint256 taskId) external {
+    function raiseDispute(uint256 taskId) external nonReentrant {
         Escrow storage e = escrows[taskId];
         require(e.status == EscrowStatus.Locked, "Escrow: not in Locked state");
+        require(block.timestamp < releaseDeadlines[taskId], "Escrow: lock expired");
         require(
             msg.sender == e.requester || msg.sender == e.helper,
             "Escrow: only parties can raise dispute"
         );
 
         e.status = EscrowStatus.Disputed;
+        disputeThresholds[taskId] = voteThreshold;
+        disputeDeadlines[taskId] = _deadline(DISPUTE_TIMEOUT);
         emit DisputeRaised(taskId, msg.sender);
     }
 
@@ -232,6 +261,7 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
 
         Escrow storage e = escrows[taskId];
         require(e.status == EscrowStatus.Disputed, "Escrow: not in Disputed state");
+        require(block.timestamp < disputeDeadlines[taskId], "Escrow: dispute expired");
 
         // 跨合约校验：必须持有金牌 SBT
         require(
@@ -297,6 +327,28 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
         return votes[taskId][voter];
     }
 
+    function getEscrowTerms(uint256 taskId) external view returns (
+        uint256 feeBasisPointsSnapshot, uint64 releaseDeadline, uint64 disputeDeadline
+    ) {
+        return (escrowFeeBasisPoints[taskId], releaseDeadlines[taskId], disputeDeadlines[taskId]);
+    }
+
+    /// @notice Anyone can execute the predetermined full refund after expiry.
+    function claimTimeout(uint256 taskId) external nonReentrant {
+        Escrow storage e = escrows[taskId];
+        bool disputed = e.status == EscrowStatus.Disputed;
+        require(e.status == EscrowStatus.Locked || disputed, "Escrow: not active");
+        uint64 deadline = disputed ? disputeDeadlines[taskId] : releaseDeadlines[taskId];
+        require(deadline > 0 && block.timestamp >= deadline, "Escrow: not expired");
+        e.status = EscrowStatus.TimedOut;
+        e.resolvedAt = uint64(block.timestamp);
+        settlementOutcomes[taskId] = VoteChoice.RefundRequester;
+        // No fee accrual on timeout; use the original immutable party address.
+        (bool ok, ) = e.requester.call{value: e.amount}("");
+        require(ok, "Escrow: timeout refund failed");
+        emit EscrowTimedOut(taskId, e.requester, e.amount, disputed, deadline);
+    }
+
     // ═════════════════════════════════════════════════════════
     //  内部函数
     // ═════════════════════════════════════════════════════════
@@ -307,23 +359,27 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
     function _tryResolve(uint256 taskId) internal {
         Escrow storage e = escrows[taskId];
 
-        if (e.votesForHelper >= voteThreshold) {
+        uint32 threshold = disputeThresholds[taskId];
+        require(threshold > 0, "Escrow: missing dispute threshold");
+        if (e.votesForHelper >= threshold) {
             // 帮助者胜出 → 资金打给帮助者
             e.status     = EscrowStatus.Resolved;
+            settlementOutcomes[taskId] = VoteChoice.PayHelper;
             e.resolvedAt = uint64(block.timestamp);
 
-            uint256 payout = _deductFee(e.amount);
+            uint256 payout = _deductFee(taskId, e.amount);
             (bool ok, ) = e.helper.call{value: payout}("");
             require(ok, "Escrow: transfer to helper failed");
 
             emit DisputeResolved(taskId, VoteChoice.PayHelper, payout);
 
-        } else if (e.votesForRequester >= voteThreshold) {
+        } else if (e.votesForRequester >= threshold) {
             // 求助者胜出 → 资金退回求助者
             e.status     = EscrowStatus.Resolved;
+            settlementOutcomes[taskId] = VoteChoice.RefundRequester;
             e.resolvedAt = uint64(block.timestamp);
 
-            uint256 payout = _deductFee(e.amount);
+            uint256 payout = _deductFee(taskId, e.amount);
             (bool ok, ) = e.requester.call{value: payout}("");
             require(ok, "Escrow: refund to requester failed");
 
@@ -335,11 +391,17 @@ contract TaskEscrow is Ownable, ReentrancyGuard {
     /**
      * @dev 扣除平台手续费（如果设置了的话），返回实际打款金额。
      */
-    function _deductFee(uint256 amount) internal returns (uint256 payout) {
-        if (feeBasisPoints == 0) {
+    function _deadline(uint256 duration) internal view returns (uint64) {
+        require(block.timestamp <= type(uint64).max - duration, "Escrow: timestamp overflow");
+        return uint64(block.timestamp + duration);
+    }
+
+    function _deductFee(uint256 taskId, uint256 amount) internal returns (uint256 payout) {
+        uint256 frozenFee = escrowFeeBasisPoints[taskId];
+        if (frozenFee == 0) {
             return amount;
         }
-        uint256 fee = (amount * feeBasisPoints) / 10000;
+        uint256 fee = (amount * frozenFee) / 10000;
         accumulatedFees += fee;
         return amount - fee;
     }

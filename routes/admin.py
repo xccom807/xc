@@ -5,10 +5,11 @@ import io
 
 from flask import Blueprint, render_template, redirect, url_for, flash, request, abort, jsonify, Response, current_app
 from flask_login import login_required, current_user
+from sqlalchemy import update, or_
 from web3 import Web3
 
 from extensions import db
-from blockchain_service import append_statement, maybe_seal_block
+from blockchain_service import append_statement, maybe_seal_block, stage_statement
 from routes.helpers import admin_required, notify
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
@@ -95,38 +96,27 @@ def admin_unblacklist_user(user_id: int):
 @login_required
 @admin_required
 def admin_delete_user(user_id: int):
-    from models import (
-        User, HelpRequest, HelpOffer, Review, Payment,
-        Message, Notification, Flag, WalletLink, Statement, Appeal, ChatbotMessage,
-    )
+    from datetime import datetime, timezone
+    from models import User, PasswordResetToken
     u = User.query.get_or_404(user_id)
-    if u.user_type == "admin":
-        flash("无法删除管理员账户。", "error")
+    if u.user_type == "admin" or u.id == current_user.id:
+        abort(400)
+    if u.disabled_at is not None:
+        flash("该账户已停用。", "info")
         return redirect(url_for("admin.admin_users"))
-
-    uname = u.username
-    Review.query.filter((Review.reviewer_id == user_id) | (Review.reviewee_id == user_id)).delete(synchronize_session=False)
-    Payment.query.filter((Payment.helper_id == user_id) | (Payment.requester_id == user_id)).delete(synchronize_session=False)
-    Message.query.filter((Message.sender_id == user_id) | (Message.receiver_id == user_id)).delete(synchronize_session=False)
-    Notification.query.filter_by(user_id=user_id).delete(synchronize_session=False)
-    Appeal.query.filter_by(user_id=user_id).delete(synchronize_session=False)
-    ChatbotMessage.query.filter_by(user_id=user_id).delete(synchronize_session=False)
-    Flag.query.filter_by(reporter_id=user_id).delete(synchronize_session=False)
-    WalletLink.query.filter_by(user_id=user_id).delete(synchronize_session=False)
-    Statement.query.filter_by(user_id=user_id).update({"user_id": None}, synchronize_session=False)
-    HelpOffer.query.filter_by(helper_id=user_id).delete(synchronize_session=False)
-    user_requests = HelpRequest.query.filter_by(user_id=user_id).all()
-    for req in user_requests:
-        HelpOffer.query.filter_by(request_id=req.id).delete(synchronize_session=False)
-    HelpRequest.query.filter_by(user_id=user_id).delete(synchronize_session=False)
-    db.session.delete(u)
-    db.session.commit()
     try:
-        append_statement(kind="admin_delete_user", payload={"target_user_id": user_id, "deleted_username": uname, "admin_id": current_user.id}, user_id=current_user.id)
-        maybe_seal_block()
-    except Exception:  # noqa: BLE001
-        pass
-    flash(f"用户 {uname} 及其所有数据已删除。", "success")
+        changed = User.query.filter_by(id=user_id, disabled_at=None).update(
+            {"disabled_at": datetime.now(timezone.utc), "auth_version": User.auth_version + 1})
+        if changed != 1:
+            db.session.rollback()
+            return redirect(url_for("admin.admin_users"))
+        PasswordResetToken.query.filter_by(user_id=user_id, used=False).update({"used": True})
+        stage_statement(kind="admin_deactivate_user", payload={"target_user_id": user_id, "admin_id": current_user.id}, user_id=current_user.id)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return "账户停用未完成，请稍后重试。", 503
+    flash(f"用户 {u.username} 已停用，业务记录和审计证据已保留。", "success")
     return redirect(url_for("admin.admin_users"))
 
 
@@ -222,7 +212,23 @@ def admin_cancel_request(request_id: int):
     if req.status in ("in_progress", "disputed") and req.price and not req.is_volunteer:
         flash("付费 Escrow 任务已有链上资金状态，不能在后台直接关闭。请通过详情页释放赏金或仲裁裁决。", "error")
         return redirect(url_for("admin.admin_requests"))
-    old_status = req.status
+    old_status, old_price = req.status, req.price
+    guard = db.session.execute(update(HelpRequest).where(
+        HelpRequest.id == req.id, HelpRequest.status == old_status, HelpRequest.price == old_price
+    ).values(status=HelpRequest.status))
+    if guard.rowcount != 1:
+        db.session.rollback()
+        flash("任务状态已变化，请刷新后重试。", "error")
+        return redirect(url_for("admin.admin_requests"))
+    db.session.expire_all()
+    req = db.session.get(HelpRequest, request_id)
+    try:
+        from offer_service import assert_no_active_lock
+        assert_no_active_lock(req.id)
+    except Exception as error:
+        db.session.rollback()
+        flash(getattr(error, "description", None) or str(error), "error")
+        return redirect(url_for("admin.admin_requests"))
     req.status = "cancelled"
     HelpOffer.query.filter_by(request_id=req.id, status="pending").update({"status": "rejected"})
     accepted_offers = HelpOffer.query.filter_by(request_id=req.id, status="accepted").all()
@@ -363,35 +369,48 @@ def admin_appeal_action(appeal_id: int, action: str):
 @admin_required
 def admin_sbt():
     from merkle_service import build_merkle_tree_from_db, update_merkle_root_onchain
+    from models import MerkleSnapshot
+    from snapshot_service import prepare_snapshot, verify_publication
+    from escrow_service import EvidenceError
     result = None
     tree, entries = build_merkle_tree_from_db(current_app._get_current_object())
     if request.method == "POST":
-        result = update_merkle_root_onchain(current_app._get_current_object())
-        if result.get("success"):
-            try:
-                append_statement(kind="merkle_root_update", payload={"root": result["root"], "tx_hash": result["tx_hash"], "eligible_count": result["eligible_count"], "admin_id": current_user.id}, user_id=current_user.id)
-                maybe_seal_block()
-            except Exception:
-                pass
-            flash(f"Merkle Root 已上链！共 {result['eligible_count']} 名合格用户。", "success")
-        else:
-            flash(f"上链失败：{result.get('error', '未知错误')}", "error")
-    return render_template("admin/sbt.html", tree=tree, entries=entries, result=result, sbt_address=current_app.config.get("SBT_CONTRACT_ADDRESS", ""))
+        try:
+            action = request.form.get("action", "")
+            if action == "prepare":
+                snapshot = prepare_snapshot(current_user.id)
+                result = {"success": False, "status": "draft", "snapshot_id": snapshot.id}
+                flash("候选快照已保存，尚未发布。", "info")
+            elif action == "verify":
+                snapshot_id = request.form.get("snapshot_id", type=int)
+                result = verify_publication(snapshot_id, request.form.get("tx_hash", ""), current_user.id)
+                flash("发布回执核验成功。" if result.get("success") else "发布尚未确认：" + result.get("status", "unknown"), "success" if result.get("success") else "info")
+            else:
+                result = update_merkle_root_onchain(current_app._get_current_object())
+                flash(result["error"], "info")
+        except EvidenceError as error:
+            db.session.rollback()
+            result = {"success":False,"status":"invalid","error":error.message}
+            flash(error.message, "error")
+    snapshots = MerkleSnapshot.query.order_by(MerkleSnapshot.id.desc()).limit(20).all()
+    return render_template("admin/sbt.html", tree=tree, entries=entries, result=result, snapshots=snapshots, sbt_address=current_app.config.get("SBT_CONTRACT_ADDRESS", ""))
 
 
 @admin_bp.route("/escrow-monitor")
 @login_required
 @admin_required
 def admin_escrow_monitor():
-    """List all paid in_progress tasks with their chain escrow state."""
-    from models import HelpRequest, HelpOffer
+    """List active paid tasks and unresolved pre-broadcast lock intents."""
+    from models import HelpRequest, HelpOffer, EscrowBinding
     from web3_service import get_web3
     from datetime import datetime, timezone
 
+    unresolved_lock_ids = db.session.query(EscrowBinding.task_id).filter(EscrowBinding.lock_state != "confirmed")
     paid_in_progress = (
         HelpRequest.query
         .filter(
-            HelpRequest.status.in_(("in_progress", "disputed")),
+            or_(HelpRequest.status.in_(("in_progress", "disputed")),
+                HelpRequest.id.in_(unresolved_lock_ids)),
             HelpRequest.price > 0,
             HelpRequest.is_volunteer == False,  # noqa: E712
         )
@@ -415,32 +434,33 @@ def admin_escrow_monitor():
             "accepted_helper": None,
             "chain_status": None,
             "chain_status_label": "",
+            "lock_tx_hash": None,
+            "can_force_resolve": False,
             "hours_since_created": round((datetime.now(timezone.utc) - req.created_at.replace(tzinfo=timezone.utc)).total_seconds() / 3600, 1),
         }
         offer = HelpOffer.query.filter_by(request_id=req.id, status="accepted").first()
         if offer:
             task_info["accepted_helper"] = offer.helper_id
 
-        if chain_available:
+        binding = EscrowBinding.query.filter_by(task_id=req.id).first()
+        if binding:
+            task_info["accepted_helper"] = task_info["accepted_helper"] or binding.helper_id
+            task_info["lock_tx_hash"] = binding.lock_tx_hash
+            task_info["can_force_resolve"] = binding.lock_state == "confirmed" and req.status in ("in_progress", "disputed")
+
+        if binding and binding.lock_state != "confirmed":
+            task_info["chain_status_label"] = (
+                "锁款哈希待核验" if binding.lock_tx_hash else "锁款意图无哈希，需人工核对"
+            )
+        elif chain_available:
             try:
-                escrow_abi = [{
-                    "inputs": [{"internalType": "uint256", "name": "taskId", "type": "uint256"}],
-                    "name": "getEscrow",
-                    "outputs": [
-                        {"internalType": "address", "name": "requester", "type": "address"},
-                        {"internalType": "address", "name": "helper", "type": "address"},
-                        {"internalType": "uint256", "name": "amount", "type": "uint256"},
-                        {"internalType": "enum TaskEscrow.EscrowStatus", "name": "status", "type": "uint8"},
-                        {"internalType": "uint64", "name": "createdAt", "type": "uint64"},
-                        {"internalType": "uint64", "name": "resolvedAt", "type": "uint64"},
-                        {"internalType": "uint32", "name": "votesForHelper", "type": "uint32"},
-                        {"internalType": "uint32", "name": "votesForRequester", "type": "uint32"},
-                    ],
-                    "stateMutability": "view",
-                    "type": "function",
-                }]
-                c = w3.eth.contract(address=Web3.to_checksum_address(escrow_addr), abi=escrow_abi)
-                chain_data = c.functions.getEscrow(int(req.id)).call()
+                from escrow_service import connection
+                if binding is None:
+                    raise ValueError("Unbound legacy task")
+                _, c, chain, address = connection()
+                if binding.chain_id != chain or binding.contract_address != address:
+                    raise ValueError("Domain mismatch")
+                chain_data = c.functions.getEscrow(int(binding.escrow_key)).call()
                 chain_status = int(chain_data[3])
                 status_labels = {0: "不存在", 1: "已锁定", 2: "已完成", 3: "争议中", 4: "已裁决"}
                 task_info["chain_status"] = chain_status
@@ -448,6 +468,8 @@ def admin_escrow_monitor():
             except Exception:
                 task_info["chain_status_label"] = "读取失败"
 
+        import secrets
+        task_info["request_key"] = secrets.token_hex(32)
         tasks.append(task_info)
 
     return render_template("admin/escrow_monitor.html", tasks=tasks, chain_available=chain_available)
@@ -457,76 +479,60 @@ def admin_escrow_monitor():
 @login_required
 @admin_required
 def admin_force_resolve(task_id: int):
-    """Admin override: force-resolve a stuck disputed task."""
-    from datetime import datetime, timezone
-    from models import HelpRequest, HelpOffer, Payment, WalletLink
-
-    req = HelpRequest.query.get_or_404(task_id)
-    if req.status not in ("disputed", "in_progress"):
-        flash("只能对仲裁中或进行中的付费任务执行强制裁决。", "error")
-        return redirect(url_for("admin.admin_escrow_monitor"))
-    if not req.price or req.is_volunteer:
-        flash("只有付费任务可以执行强制裁决。", "error")
-        return redirect(url_for("admin.admin_escrow_monitor"))
+    """Record an admin opinion only; settlement needs verified chain evidence."""
+    from models import HelpRequest, HelpOffer, AdminResolutionNote
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy import update
+    import re
 
     outcome = (request.form.get("outcome") or "").strip()
-    if outcome not in ("pay_helper", "refund_requester"):
-        flash("请选择裁决结果（打款给帮助者 或 退款给求助者）。", "error")
+    reason = (request.form.get("admin_reason") or "").strip()
+    key = (request.form.get("request_key") or "").strip()
+    if outcome not in ("pay_helper", "refund_requester") or not 1 <= len(reason) <= 1000 or not re.fullmatch(r"[a-f0-9]{64}", key):
+        abort(400)
+    admin_id = current_user.id
+
+    def same_note(note):
+        return (note is not None and note.task_id == task_id and note.admin_id == admin_id
+                and note.outcome == outcome and note.reason == reason)
+
+    old = AdminResolutionNote.query.filter_by(request_key=key).first()
+    if old:
+        if not same_note(old):
+            abort(409)
+        flash("该人工意见已经登记。", "info")
         return redirect(url_for("admin.admin_escrow_monitor"))
-
-    admin_reason = (request.form.get("admin_reason") or "").strip()
-    old_status = req.status
-    helper_wins = outcome == "pay_helper"
-
-    req.status = "completed" if helper_wins else "cancelled"
-    offer = HelpOffer.query.filter_by(request_id=req.id).filter(
-        HelpOffer.status.in_(("accepted", "completed"))
-    ).first()
-    if offer:
-        offer.status = "completed" if helper_wins else "rejected"
-
-    existing_pay = Payment.query.filter_by(request_id=req.id).first()
-    helper_wallet = WalletLink.query.filter_by(user_id=offer.helper_id).first() if offer else None
-    requester_wallet = WalletLink.query.filter_by(user_id=req.user_id).first()
-    recipient = (
-        (helper_wallet.address if helper_wallet else "0x0000000000000000000000000000000000000000")
-        if helper_wins
-        else (requester_wallet.address if requester_wallet else "0x0000000000000000000000000000000000000000")
-    )
-    if existing_pay:
-        existing_pay.status = "paid" if helper_wins else "refunded"
-        existing_pay.recipient_address = recipient
-        existing_pay.paid_at = datetime.now(timezone.utc)
-    else:
-        pay = Payment(
-            request_id=req.id,
-            helper_id=offer.helper_id if offer else 0,
-            requester_id=req.user_id,
-            recipient_address=recipient,
-            amount=req.price,
-            status="paid" if helper_wins else "refunded",
-            paid_at=datetime.now(timezone.utc),
-        )
-        db.session.add(pay)
-
-    db.session.commit()
+    req = HelpRequest.query.get_or_404(task_id)
+    offer = HelpOffer.query.filter_by(request_id=task_id, status="accepted").first()
+    if req.status not in ("disputed", "in_progress") or not req.price or req.price <= 0 or req.is_volunteer or offer is None:
+        abort(409)
     try:
-        append_statement(
-            kind="admin_force_resolve",
-            payload={
-                "task_id": req.id, "outcome": outcome, "admin_reason": admin_reason,
-                "old_status": old_status, "new_status": req.status,
-                "admin_id": current_user.id,
-            },
-            user_id=current_user.id,
-        )
-        maybe_seal_block()
+        # Acquire the write lock / compare current state before staging any data.
+        check = db.session.execute(update(HelpRequest).where(
+            HelpRequest.id == task_id, HelpRequest.status.in_(("disputed", "in_progress")),
+            HelpRequest.price > 0, HelpRequest.is_volunteer.is_(False)
+        ).values(status=HelpRequest.status))
+        if check.rowcount != 1:
+            db.session.rollback()
+            return "任务状态已改变，请刷新后重试。", 409
+        note = AdminResolutionNote(task_id=task_id, admin_id=admin_id,
+            request_key=key, outcome=outcome, reason=reason)
+        db.session.add(note)
+        db.session.flush()
+        stage_statement(kind="admin_resolution_note", payload={
+            "task_id": task_id, "note_id": note.id, "suggested_outcome": outcome,
+            "reason": reason, "admin_id": admin_id, "settlement_confirmed": False}, user_id=admin_id)
+        link = url_for("features.request_detail", request_id=task_id)
+        text = f"任务「{req.title[:30]}」已有管理员人工处理意见；该意见不代表打款、退款或链上裁决。"
+        for uid in {req.user_id, offer.helper_id}:
+            notify(uid, "admin_resolution_note", text, link)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        if not same_note(AdminResolutionNote.query.filter_by(request_key=key).first()):
+            abort(409)
     except Exception:
-        pass
-
-    notify(req.user_id, "force_resolved", f"管理员已对任务「{req.title[:30]}」执行强制裁决（{'打款给帮助者' if helper_wins else '退款给求助者'}）。", url_for("features.request_detail", request_id=req.id))
-    if offer:
-        notify(offer.helper_id, "force_resolved", f"管理员已对任务「{req.title[:30]}」执行强制裁决（{'打款给帮助者' if helper_wins else '退款给求助者'}）。", url_for("features.request_detail", request_id=req.id))
-    db.session.commit()
-    flash(f"已对任务 #{req.id} 执行强制裁决：{'打款给帮助者' if helper_wins else '退款给求助者'}。", "success")
+        db.session.rollback()
+        return "人工意见未登记，请稍后重试。", 503
+    flash("人工处理意见已登记；任务、付款和链上资金状态未改变。", "success")
     return redirect(url_for("admin.admin_escrow_monitor"))

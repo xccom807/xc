@@ -15,6 +15,7 @@ const ESCROW_AMOUNT = "0.003";
 const FUND_BURNER  = "0.006"; // 给临时钱包的 ETH（escrow + gas）
 
 async function main() {
+  throw new Error("Historical V1 demo script disabled in this repair copy. No burner funding or chain transaction is authorized.");
   const [deployer] = await ethers.getSigners();
   console.log("Deployer (your MetaMask):", deployer.address);
 

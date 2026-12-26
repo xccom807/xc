@@ -1,329 +1,36 @@
 {% extends 'base.html' %}
 {% set title = '连接钱包 | 每日互助' %}
-{% block head_extra %}
-<style>
-.wallet-container {
-  max-width: 800px;
-  margin: 0 auto;
-  padding: 3rem 2rem;
-}
-
-.wallet-header {
-  text-align: center;
-  margin-bottom: 3rem;
-}
-
-.wallet-header h1 {
-  color: var(--text-color);
-  margin-bottom: 1rem;
-  font-size: 2.5rem;
-}
-
-.wallet-header p {
-  color: var(--text-muted);
-  font-size: 1.1rem;
-  margin-bottom: 0;
-}
-
-.wallet-options {
-  display: grid;
-  gap: 2rem;
-  margin-bottom: 3rem;
-}
-
-.wallet-option {
-  background: var(--panel-color);
-  border: 2px solid var(--border-color);
-  border-radius: var(--border-radius);
-  padding: 2rem;
-  transition: all 0.3s ease;
-  cursor: pointer;
-  text-align: center;
-}
-
-.wallet-option:hover {
-  border-color: var(--accent-color);
-  box-shadow: 0 8px 25px rgba(59, 130, 246, 0.15);
-  transform: translateY(-2px);
-}
-
-.wallet-option.metamask:hover {
-  border-color: #f6851b;
-  box-shadow: 0 8px 25px rgba(246, 133, 27, 0.15);
-}
-
-.wallet-option.coinbase:hover {
-  border-color: #0052ff;
-  box-shadow: 0 8px 25px rgba(0, 82, 255, 0.15);
-}
-
-.wallet-icon {
-  width: 80px;
-  height: 80px;
-  margin: 0 auto 1.5rem;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 2.5rem;
-  color: white;
-}
-
-.wallet-icon.metamask {
-  background: linear-gradient(135deg, #f6851b, #e87619);
-}
-
-.wallet-icon.coinbase {
-  background: linear-gradient(135deg, #0052ff, #0041cc);
-}
-
-.wallet-name {
-  font-size: 1.5rem;
-  font-weight: 700;
-  margin-bottom: 0.5rem;
-  color: var(--text-color);
-}
-
-.wallet-description {
-  color: var(--text-muted);
-  margin-bottom: 1.5rem;
-  line-height: 1.6;
-}
-
-.wallet-features {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 2rem 0;
-}
-
-.wallet-features li {
-  padding: 0.5rem 0;
-  color: var(--text-color);
-  font-size: 0.9rem;
-}
-
-.wallet-features i {
-  color: var(--accent-color);
-  margin-right: 0.5rem;
-  width: 16px;
-}
-
-.connect-btn {
-  background: var(--accent-color);
-  color: white;
-  border: none;
-  border-radius: var(--border-radius);
-  padding: 1rem 2rem;
-  font-size: 1rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-}
-
-.connect-btn:hover {
-  background: var(--accent-hover, #1e40af);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 15px rgba(59, 130, 246, 0.3);
-}
-
-.connect-btn.metamask:hover {
-  background: #e87619;
-  box-shadow: 0 4px 15px rgba(246, 133, 27, 0.3);
-}
-
-.connect-btn.coinbase:hover {
-  background: #0041cc;
-  box-shadow: 0 4px 15px rgba(0, 82, 255, 0.3);
-}
-
-.wallet-info {
-  background: rgba(59, 130, 246, 0.05);
-  border: 1px solid var(--border-color);
-  border-radius: var(--border-radius);
-  padding: 2rem;
-  margin-top: 3rem;
-}
-
-.wallet-info h3 {
-  color: var(--text-color);
-  margin-bottom: 1rem;
-}
-
-.wallet-info p {
-  color: var(--text-muted);
-  line-height: 1.6;
-  margin-bottom: 1rem;
-}
-
-.wallet-benefits {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 2rem;
-  margin-top: 2rem;
-}
-
-.benefit-item {
-  text-align: center;
-}
-
-.benefit-icon {
-  width: 50px;
-  height: 50px;
-  background: var(--accent-color);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0 auto 1rem;
-  color: white;
-  font-size: 1.2rem;
-}
-
-.benefit-title {
-  font-weight: 600;
-  color: var(--text-color);
-  margin-bottom: 0.5rem;
-}
-
-.benefit-description {
-  color: var(--text-muted);
-  font-size: 0.9rem;
-}
-
-@media (max-width: 768px) {
-  .wallet-container {
-    padding: 2rem 1rem;
-  }
-
-  .wallet-header h1 {
-    font-size: 2rem;
-  }
-
-  .wallet-options {
-    gap: 1.5rem;
-  }
-
-  .wallet-option {
-    padding: 1.5rem;
-  }
-
-  .wallet-benefits {
-    grid-template-columns: 1fr;
-  }
-}
-</style>
-{% endblock %}
-
 {% block content %}
 <div class="wallet-container">
-  <div class="wallet-header">
-    <h1>连接你的钱包</h1>
-    <p>选择你偏好的钱包连接到每日互助平台，使用区块链功能</p>
-  </div>
-  <div class="wallet-info" style="margin-top: 0; margin-bottom: 2rem;">
-    <h3>当前绑定状态</h3>
-    <p id="wallet-status-text">
-      {% if wallet_link and wallet_link.verified_at %}
-        已绑定地址：{{ wallet_link.address }}
-      {% else %}
-        当前未绑定钱包，请选择下方钱包完成签名验证。
-      {% endif %}
-    </p>
-    <button id="disconnect-wallet-btn" class="connect-btn" style="max-width: 280px; {% if not (wallet_link and wallet_link.verified_at) %}display:none;{% endif %}">
-      <i class="fa-solid fa-link-slash"></i>
-      解绑钱包
-    </button>
-  </div>
-
-  <div class="wallet-options">
-    <!-- MetaMask Option -->
-    <div class="wallet-option metamask" onclick="connectMetaMask()">
-      <div class="wallet-icon metamask">
-        <i class="fa-solid fa-fox"></i>
-      </div>
-      <div class="wallet-name">MetaMask</div>
-      <div class="wallet-description">
-        全球最受欢迎的 Web3 钱包，拥有数百万用户
-      </div>
-      <ul class="wallet-features">
-        <li><i class="fa-solid fa-check"></i> 浏览器扩展和移动应用</li>
-        <li><i class="fa-solid fa-check"></i> 多网络支持</li>
-        <li><i class="fa-solid fa-check"></i> 内置代币兑换</li>
-        <li><i class="fa-solid fa-check"></i> NFT 市场访问</li>
-      </ul>
-      <button class="connect-btn metamask">
-        <i class="fa-solid fa-fox"></i>
-        连接 MetaMask
-      </button>
+  <div class="hero"><h2>连接你的钱包</h2><p>选择已安装的钱包扩展，使用签名验证地址归属。</p></div>
+  <section class="card wallet-info">
+    <div class="line">
+      <h3>当前绑定状态</h3>
+      <button id="disconnect-wallet-btn" class="btn btn-small secondary" {% if not (wallet_link and wallet_link.verified_at) %}style="display:none"{% endif %}>解绑钱包</button>
     </div>
-
-    <!-- Coinbase Wallet Option -->
-    <div class="wallet-option coinbase" onclick="connectCoinbase()">
-      <div class="wallet-icon coinbase">
-        <i class="fa-solid fa-coins"></i>
-      </div>
-      <div class="wallet-name">Coinbase Wallet</div>
-      <div class="wallet-description">
-        来自全球最大加密货币交易所的安全、易用钱包
-      </div>
-      <ul class="wallet-features">
-        <li><i class="fa-solid fa-check"></i> 无缝 Coinbase 集成</li>
-        <li><i class="fa-solid fa-check"></i> 多链支持</li>
-        <li><i class="fa-solid fa-check"></i> 增强安全功能</li>
-        <li><i class="fa-solid fa-check"></i> 便捷法币入金</li>
-      </ul>
-      <button class="connect-btn coinbase">
-        <i class="fa-solid fa-coins"></i>
-        连接 Coinbase 钱包
-      </button>
-    </div>
+    <p>平台记录　{% if wallet_link and wallet_link.verified_at %}<span id="binding-label">已绑定地址　</span>{% endif %}<code class="hash-pill" id="linked-address">{{ wallet_link.address if wallet_link and wallet_link.verified_at else '尚未绑定' }}</code></p>
+    <p>本次会话　<span id="wallet-status-text" aria-live="polite">正在读取签名状态…</span></p>
+    <div id="connection-result" role="status"></div>
+  </section>
+  <div class="split wallet-options">
+    <section class="card metamask">
+      <div class="eyebrow">浏览器扩展 · 01</div>
+      <h3>MetaMask</h3>
+      <p>在扩展中选择账户，确认网络并签署平台提供的验证消息。</p>
+      <button class="btn" type="button" onclick="connectMetaMask()">连接 MetaMask</button>
+    </section>
+    <section class="card coinbase">
+      <div class="eyebrow">浏览器扩展 · 02</div>
+      <h3>Coinbase Wallet</h3>
+      <p>使用 Coinbase 钱包扩展，确认当前地址并完成签名验证。</p>
+      <button class="btn" type="button" onclick="connectCoinbase()">连接 Coinbase 钱包</button>
+    </section>
   </div>
-
-  <div class="wallet-info">
+  <section class="card">
     <h3>为什么要连接钱包？</h3>
-    <p>连接钱包后你可以：</p>
-
-    <div class="wallet-benefits">
-      <div class="benefit-item">
-        <div class="benefit-icon">
-          <i class="fa-solid fa-eye"></i>
-        </div>
-        <div class="benefit-title">查看区块链活动</div>
-        <div class="benefit-description">实时查看平台上记录在区块链上的所有活动</div>
-      </div>
-
-      <div class="benefit-item">
-        <div class="benefit-icon">
-          <i class="fa-solid fa-shield-alt"></i>
-        </div>
-        <div class="benefit-title">验证交易</div>
-        <div class="benefit-description">验证所有平台交互的真实性和不可篡改性</div>
-      </div>
-
-      <div class="benefit-item">
-        <div class="benefit-icon">
-          <i class="fa-solid fa-chart-line"></i>
-        </div>
-        <div class="benefit-title">追踪社区影响力</div>
-        <div class="benefit-description">监控你的贡献和整个社区的区块链足迹</div>
-      </div>
-
-      <div class="benefit-item">
-        <div class="benefit-icon">
-          <i class="fa-solid fa-cube"></i>
-        </div>
-        <div class="benefit-title">管理员区块链访问</div>
-        <div class="benefit-description">访问详细的区块链分析和区块检查工具</div>
-      </div>
-    </div>
-  </div>
+    <div class="benefits"><span>验证钱包归属</span><span>核对托管资金</span><span>查看信誉凭证</span><span>检查投票资格</span></div>
+  </section>
 </div>
-
 <script>
 async function connectMetaMask() {
   if (typeof window.ethereum === 'undefined' || !window.ethereum.isMetaMask) {
@@ -353,7 +60,7 @@ async function connectAndVerifyWallet(walletName) {
 
     const challengeRes = await fetch('/wallet/challenge', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: window.dailyHelperCSRFHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ address })
     });
     const challengeData = await challengeRes.json();
@@ -369,7 +76,7 @@ async function connectAndVerifyWallet(walletName) {
 
     const verifyRes = await fetch('/wallet/verify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: window.dailyHelperCSRFHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ address, signature, chain_id: chainId })
     });
     const verifyData = await verifyRes.json();
@@ -390,75 +97,11 @@ async function connectAndVerifyWallet(walletName) {
 }
 
 function showConnectionSuccess(walletName, account) {
-  const notification = document.createElement('div');
-  notification.className = 'connection-success';
-  notification.innerHTML = `
-    <div style="
-      position: fixed;
-      top: 20px;
-      right: 20px;
-      background: linear-gradient(135deg, #10b981, #059669);
-      color: white;
-      padding: 1rem 2rem;
-      border-radius: 8px;
-      box-shadow: 0 4px 20px rgba(16, 185, 129, 0.3);
-      z-index: 1000;
-      max-width: 400px;
-      font-weight: 600;
-    ">
-      <div style="display: flex; align-items: center; gap: 0.5rem;">
-        <i class="fa-solid fa-check-circle"></i>
-        <span>已成功连接 ${walletName}！</span>
-      </div>
-      <div style="font-size: 0.8rem; margin-top: 0.5rem; opacity: 0.9;">
-        账户: ${account.substring(0, 6)}...${account.substring(account.length - 4)}
-      </div>
-    </div>
-  `;
-
-  document.body.appendChild(notification);
-
-  setTimeout(() => {
-    if (notification.parentNode) {
-      notification.parentNode.removeChild(notification);
-    }
-  }, 5000);
+  document.getElementById('connection-result').textContent = walletName + ' 已验证';
+  window.refreshNavWallet?.();
 }
-
 function showConnectionError(message) {
-  const notification = document.createElement('div');
-  notification.className = 'connection-error';
-  notification.innerHTML = `
-    <div style="
-      position: fixed;
-      top: 20px;
-      right: 20px;
-      background: linear-gradient(135deg, #ef4444, #dc2626);
-      color: white;
-      padding: 1rem 2rem;
-      border-radius: 8px;
-      box-shadow: 0 4px 20px rgba(239, 68, 68, 0.3);
-      z-index: 1000;
-      max-width: 400px;
-      font-weight: 600;
-    ">
-      <div style="display: flex; align-items: center; gap: 0.5rem;">
-        <i class="fa-solid fa-exclamation-triangle"></i>
-        <span>连接失败</span>
-      </div>
-      <div style="font-size: 0.9rem; margin-top: 0.5rem; opacity: 0.9;">
-        ${message}
-      </div>
-    </div>
-  `;
-
-  document.body.appendChild(notification);
-
-  setTimeout(() => {
-    if (notification.parentNode) {
-      notification.parentNode.removeChild(notification);
-    }
-  }, 7000);
+  document.getElementById('connection-result').textContent = message;
 }
 
 async function refreshWalletStatus() {
@@ -467,12 +110,15 @@ async function refreshWalletStatus() {
   try {
     const res = await fetch('/wallet/me');
     const data = await res.json();
-    if (data && data.verified && data.address) {
-      statusText.textContent = `已绑定地址：${data.address}`;
+    if (!res.ok) throw new Error('会话状态不可用');
+    const saved = document.getElementById('linked-address');
+    if (data.verified && data.address) {
+      saved.textContent = data.address;
+      statusText.textContent = '签名已验证';
       disconnectBtn.style.display = 'inline-flex';
     } else {
-      statusText.textContent = '当前未绑定钱包，请选择下方钱包完成签名验证。';
-      disconnectBtn.style.display = 'none';
+      statusText.textContent = saved.textContent === '尚未绑定'
+        ? '请连接钱包完成签名验证。' : '待重新签名验证，请连接已绑定的钱包。';
     }
   } catch (error) {
     statusText.textContent = '无法获取钱包绑定状态，请稍后重试。';
@@ -484,7 +130,7 @@ async function disconnectWallet() {
   try {
     const res = await fetch('/wallet/disconnect', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: window.dailyHelperCSRFHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({})
     });
     const data = await res.json();
@@ -493,7 +139,11 @@ async function disconnectWallet() {
       return;
     }
     sessionStorage.removeItem('dh_wallet_connected');
-    showConnectionSuccess('DailyHelper', 'Wallet disconnected');
+    document.getElementById('binding-label')?.remove();
+    document.getElementById('linked-address').textContent = '尚未绑定';
+    document.getElementById('disconnect-wallet-btn').style.display = 'none';
+    document.getElementById('connection-result').textContent = '钱包已解绑';
+    window.refreshNavWallet?.();
     refreshWalletStatus();
   } catch (error) {
     showConnectionError('解绑失败：' + (error.message || error));

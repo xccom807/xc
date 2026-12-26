@@ -79,6 +79,10 @@
           <button class="btn" onclick="mintSBT()"><i class="fa-solid fa-stamp"></i> 申领 / 升级 SBT</button>
         </div>
       {% endif %}
+      {% if current_user.is_authenticated and current_user.id == profile_user.id and profile_user.wallet_link %}
+        <button class="btn secondary" type="button" onclick="renounceMySBT()">放弃本人 SBT 资格</button>
+        <p class="muted">资格撤销后，已计入的仲裁票保留；恢复需要后续版本重新授予。</p>
+      {% endif %}
       {% if profile_user.wallet_link and profile_user.wallet_link.address %}
         <script>
           document.addEventListener("DOMContentLoaded", function() {
@@ -105,10 +109,7 @@
       <div class="actions" style="margin-top:0.75rem;">
         <a class="btn secondary" href="{{ url_for('reputation_proof', username=profile_user.username) }}">查看可验证快照(JSON)</a>
         {% if can_anchor_reputation %}
-          <form method="post" action="{{ url_for('anchor_my_reputation') }}" style="display:inline;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn" type="submit">将当前信誉快照上链</button>
-          </form>
+          <button class="btn" type="button" disabled>平台信誉存证已暂停</button>
         {% endif %}
       </div>
     </div>

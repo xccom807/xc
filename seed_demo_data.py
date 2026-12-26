@@ -1,15 +1,12 @@
-"""Seed demo data for graduation defense presentation.
+"""Build synthetic users and records for isolated tests only.
 
-Usage:
-    myenv\\Scripts\\activate.bat
-    python seed_demo_data.py
-
-Test user passwords: test123
-Admin: admin / admin123
+This fixture includes predictable test-only passwords. It must never be used
+to initialize a demonstration, staging, or production database.
 """
 
 import math
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from app import create_app
 from extensions import db
@@ -34,8 +31,12 @@ def _calc_reputation(current: float, rating: int, comment: str) -> float:
 def seed():
     app = create_app()
     with app.app_context():
+        database_path = Path(db.engine.url.database).resolve()
+        test_root = (Path(__file__).resolve().parent / ".test-output").resolve()
+        if not app.testing or not database_path.is_relative_to(test_root):
+            raise RuntimeError("Synthetic seed data is restricted to tests using this copy's .test-output database")
         if User.query.filter_by(username="alice").first():
-            print("Demo data already exists. Delete instance/app.db to re-seed.")
+            print("Synthetic test data already exists; no records changed.")
             return
 
         now = datetime.now(timezone.utc)
@@ -263,10 +264,7 @@ def seed():
         db.session.commit()
         print("\nDemo data seeded successfully!")
         print("=" * 50)
-        print("Test accounts (password: test123):")
-        print("  alice, bob, charlie, diana, eve")
-        print("  expert1, expert2, expert3 (Gold tier, rep=85)")
-        print("Admin account: admin / admin123")
+        print("Synthetic test fixtures seeded; no account credentials were emitted.")
         print("=" * 50)
         print("\nNew Web3 features:")
         print("  - SBT: alice/bob/charlie have wallets, experts have Gold tier")
@@ -275,4 +273,4 @@ def seed():
 
 
 if __name__ == "__main__":
-    seed()
+    raise SystemExit("This synthetic fixture is test-only; it has no direct-run mode.")

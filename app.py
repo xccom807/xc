@@ -7,16 +7,19 @@ from extensions import db, login_manager, csrf, migrate
 from web3_service import init_web3
 
 
-def create_app() -> Flask:
+def create_app(config_overrides=None, *, load_env=True) -> Flask:
     """Application factory."""
     app = Flask(__name__, static_folder="static", template_folder="templates")
     # Optional: load .env if present
     try:
         from dotenv import load_dotenv  # type: ignore
-        load_dotenv()
+        if load_env:
+            load_dotenv()
     except Exception:
         pass
     app.config.from_object("config.Config")
+    if config_overrides:
+        app.config.update(config_overrides)
     # Logging setup
     level = getattr(logging, str(app.config.get("LOG_LEVEL", "INFO")).upper(), logging.INFO)
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -29,6 +32,22 @@ def create_app() -> Flask:
     # Initialize Web3 client (if ETH_RPC_URL set)
     app.extensions = getattr(app, "extensions", {})
     app.extensions["web3"] = init_web3(app.config.get("ETH_RPC_URL", ""))
+
+    @app.before_request
+    def block_legacy_public_evidence():
+        # Windows file lookup is case insensitive; deny all casing of the old directory.
+        if request.endpoint == 'static' and request.view_args:
+            filename = request.view_args.get('filename', '').replace('\\', '/')
+            if filename.split('/', 1)[0].casefold() == 'uploads':
+                from flask import abort
+                abort(404)
+
+    @app.before_request
+    def limit_avatar_request_body():
+        if request.endpoint == "profile.profile_edit" and request.method == "POST":
+            # Include multipart overhead while preventing very large bodies from
+            # reaching Werkzeug's upload spool before the avatar validator runs.
+            request.max_content_length = 2 * 1024 * 1024 + 64 * 1024
 
     @app.after_request
     def add_no_store_for_dynamic_html(response):  # noqa: ANN001
@@ -47,7 +66,11 @@ def create_app() -> Flask:
     def load_user(user_id):  # noqa: ANN001
         from models import User
         try:
-            return User.query.get(int(user_id))
+            uid, version = user_id.split(":", 1)
+            user = db.session.get(User, int(uid))
+            if user and user.is_active and user.auth_version == int(version):
+                return user
+            return None
         except Exception:
             return None
 
@@ -55,16 +78,27 @@ def create_app() -> Flask:
     # and busy_timeout so writers wait instead of immediately erroring.
     # MUST register before first connection (before create_all) or old
     # connections retain delete journal mode.
-    from sqlalchemy import event
+    from sqlalchemy import event, text
     with app.app_context():
         @event.listens_for(db.engine, "connect")
         def _set_sqlite_pragmas(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=5000")
+            if db.engine.dialect.name == "sqlite":
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
         import models  # noqa: F401
-        db.create_all()
+        if app.config.get("AUTO_CREATE_SCHEMA", False):
+            db.create_all()
+
+    # ── Custom Jinja filters ─────────────────────────
+    @app.template_filter("nl2br")
+    def nl2br_filter(value):
+        """Escape HTML, then convert newlines to <br>."""
+        from markupsafe import escape, Markup
+        escaped = escape(value or "")
+        return Markup(escaped.replace("\n", Markup("<br>")))
 
     # ── Global template context ─────────────────────────
     @app.context_processor
@@ -175,7 +209,7 @@ def create_app() -> Flask:
     return app
 
 
-# Optional: allow `python app.py` to run a dev server
+# Explicit synthetic-database loopback entry; never inherit a parent database.
 if __name__ == "__main__":
-    application = create_app()
-    application.run(host="127.0.0.1", port=5000, debug=True)
+    from local_server import main
+    main()

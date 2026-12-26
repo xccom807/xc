@@ -2,74 +2,72 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <meta name="csrf-token" content="{{ csrf_token() }}" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{{ title or '每日互助' }}</title>
+    {% if not config.get('LOCAL_ASSETS_ONLY') %}
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    {% endif %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}" />
-    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-v7.css') }}" />
+    <link rel="icon" href="{{ url_for('static', filename='img/brand-mark.svg') }}" />
+    {% if not config.get('LOCAL_ASSETS_ONLY') %}
+    <script defer src="https://unpkg.com/htmx.org@1.9.12"></script>
+    {% endif %}
     <style>.htmx-indicator{display:none}.htmx-request .htmx-indicator{display:inline-block}.htmx-request.htmx-indicator{display:inline-block}[hx-indicator] .htmx-indicator{display:none}[hx-indicator].htmx-request .htmx-indicator{display:inline-block}.fade-in{animation:fadeIn .3s ease-in}@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}</style>
     {% block head_extra %}{% endblock %}
   </head>
   <body>
     <header class="site-header">
       <div class="container">
-        <div class="brand">
-          <span class="dot"></span>
-          <h1 class="brand-title"><a href="/">每日互助</a></h1>
-        </div>
-
-        <div class="header-center">
-          <span class="team-label">团队：xccom</span>
-        </div>
-
-        <div class="header-actions">
-          <button class="hamburger" aria-label="菜单" id="menuToggle">
-            <i class="fa-solid fa-bars"></i>
-          </button>
-        </div>
-
-        <nav class="nav-links" id="nav">
+        <a href="/" class="brand">
+          <img src="{{ url_for('static', filename='img/brand-mark.svg') }}" width="28" height="28" alt="">
+          每日互助 <span class="team-pill">xccom</span>
+        </a>
+        <button class="hamburger" aria-label="菜单" id="menuToggle" aria-expanded="false" aria-controls="nav">☰</button>
+        <nav class="nav-links" id="nav" aria-label="主导航">
           {% if current_user.is_authenticated and current_user.user_type == 'admin' %}
-            <a href="{{ url_for('admin') }}"><i class="fa-solid fa-shield"></i> 管理后台</a>
+            <a href="{{ url_for('admin') }}">管理后台</a>
+            <a href="{{ url_for('admin_sbt') }}">SBT 管理</a>
+            <a href="{{ url_for('admin.admin_escrow_monitor') }}">托管监控</a>
           {% else %}
-            <a href="{{ url_for('index') }}"><i class="fa-solid fa-house"></i> 首页</a>
-            <a href="{{ url_for('search_page') }}"><i class="fa-solid fa-magnifying-glass"></i> 搜索</a>
-            <a href="{{ url_for('leaderboard') }}"><i class="fa-solid fa-ranking-star"></i> 排行榜</a>
-            <a href="{{ url_for('chatbot') }}"><i class="fa-solid fa-robot"></i> 智能助手</a>
+            <a href="{{ url_for('index') }}">首页</a>
+            <a href="{{ url_for('marketplace') }}">互助广场</a>
+            {% if current_user.is_authenticated %}
+              <a href="{{ url_for('request_help') }}">发布求助</a>
+              <a href="{{ url_for('dashboard') }}">仪表盘</a>
+              {% if current_user.reputation_score >= 80 %}<a href="{{ url_for('arbitration_hall') }}">仲裁大厅</a>{% endif %}
+              <a href="{{ url_for('messages_inbox') }}" class="nav-notification">私信
+                <span class="notification-badge" data-badge="messages" {% if not unread_messages %}style="display:none"{% endif %}>{{ unread_messages }}</span>
+              </a>
+              <a href="{{ url_for('notifications') }}" class="nav-notification">通知
+                <span class="notification-badge" data-badge="notifications" {% if not unread_notifications %}style="display:none"{% endif %}>{{ unread_notifications }}</span>
+              </a>
+              <a class="wallet-link" href="{{ url_for('connect_wallet') }}" id="connectMetaMaskBtn">我的钱包</a>
+              <a href="{{ url_for('profile_view', username=current_user.username) }}">我的资料</a>
+            {% endif %}
           {% endif %}
           {% if current_user.is_authenticated %}
-            {% if current_user.user_type != 'admin' %}
-              <a href="javascript:void(0)" class="wallet-connect" id="connectMetaMaskBtn" onclick="connectMetaMaskNav()"><i class="fa-solid fa-wallet"></i> 连接 MetaMask</a>
-              <a href="{{ url_for('dashboard') }}"><i class="fa-solid fa-gauge"></i> 仪表盘</a>
-              <a href="{{ url_for('messages_inbox') }}" class="nav-notification">
-                <i class="fa-regular fa-envelope"></i> 私信
-                <span class="notification-badge" data-badge="messages" {% if unread_messages == 0 %}style="display:none"{% endif %}>{{ unread_messages }}</span>
-              </a>
-              <a href="{{ url_for('profile_view', username=current_user.username) }}"><i class="fa-solid fa-user"></i> 我的资料</a>
-              <a href="{{ url_for('notifications') }}" class="nav-notification">
-                <i class="fa-regular fa-bell"></i> 通知
-                <span class="notification-badge" data-badge="notifications" {% if unread_notifications == 0 %}style="display:none"{% endif %}>{{ unread_notifications }}</span>
-              </a>
-              {% if current_user.reputation_score >= 80 %}
-                <a href="{{ url_for('arbitration_hall') }}"><i class="fa-solid fa-gavel"></i> 仲裁大厅</a>
-              {% endif %}
-            {% endif %}
-            <a href="{{ url_for('logout') }}" data-logout-link><i class="fa-solid fa-right-from-bracket"></i> 退出</a>
+            <a href="{{ url_for('logout') }}" data-logout-link aria-label="退出" title="退出">退出 ↗</a>
           {% else %}
-            <a href="{{ url_for('login') }}"><i class="fa-solid fa-right-to-bracket"></i> 登录</a>
-            <a href="{{ url_for('signup') }}"><i class="fa-regular fa-id-card"></i> 注册</a>
+            <a href="{{ url_for('login') }}">登录</a>
+            <a href="{{ url_for('signup') }}">注册</a>
           {% endif %}
         </nav>
       </div>
     </header>
 
+    {% set status_zh = {'open':'待匹配','in_progress':'进行中','completed':'已完成','disputed':'仲裁中','cancelled':'已取消','canceled':'已取消','pending':'待处理','accepted':'已接受','rejected':'已拒绝','withdrawn':'已撤回'} %}
     <main class="container">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
           <div class="flashes">
             {% for category, message in messages %}
-              <div class="flash {{ category }}">{{ message|safe }}</div>
+              <div class="flash {{ category }}">{{ message }}</div>
+              {% if category == 'warning' and current_user.is_authenticated and current_user.is_blacklisted %}
+                <a href="/appeal">前往申诉</a>
+              {% endif %}
             {% endfor %}
           </div>
         {% endif %}
@@ -79,21 +77,20 @@
 
     <footer class="site-footer">
       <div class="container">
-        <div class="grid grid-2">
-          <div>
-            <strong>每日互助</strong>
-            <p class="muted">一个社区互助平台演示。</p>
-          </div>
-          <div>
-            <p><a href="https://flask.palletsprojects.com/" target="_blank" rel="noopener">Flask</a></p>
-            <small>&copy; 2025 每日互助</small>
-          </div>
-        </div>
+        <small>© 每日互助 · 社区互助平台</small>
+        <nav aria-label="发现">
+          <a href="{{ url_for('search_page') }}">搜索</a>
+          <a href="{{ url_for('leaderboard') }}">排行榜</a>
+          <a href="{{ url_for('chatbot') }}">智能助手</a>
+          <a href="{{ url_for('blockchain_blocks') }}">审计区块</a>
+        </nav>
       </div>
     </footer>
 
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
-    <script src="https://cdn.jsdelivr.net/npm/ethers@6.9.0/dist/ethers.umd.min.js"></script>
+    {% if not config.get('LOCAL_ASSETS_ONLY') %}
+    <script defer src="https://cdn.jsdelivr.net/npm/ethers@6.9.0/dist/ethers.umd.min.js"></script>
+    {% endif %}
     <script src="{{ url_for('static', filename='js/web3-integration.js') }}"></script>
     <script>
     (function () {
@@ -148,14 +145,8 @@
       function _updateBtn(address) {
         const btn = document.getElementById('connectMetaMaskBtn');
         if (!btn) return;
-        if (address) {
-          btn.innerHTML = '<i class="fa-solid fa-check"></i> 已连接: '
-            + address.substring(0, 6) + '...' + address.substring(address.length - 4);
-          btn.onclick = null;
-        } else {
-          btn.innerHTML = '<i class="fa-solid fa-wallet"></i> 连接 MetaMask';
-          btn.onclick = connectMetaMaskNav;
-        }
+        btn.classList.toggle('verified', Boolean(address));
+        btn.title = address ? '本次会话已验证 ' + address : '进入钱包页面核对绑定与签名状态';
       }
 
       /* ── Manual connect: challenge-sign-verify ────── */
@@ -173,7 +164,7 @@
 
           const challengeRes = await fetch('/wallet/challenge', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: window.dailyHelperCSRFHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ address })
           });
           const challengeData = await challengeRes.json();
@@ -189,7 +180,7 @@
 
           const verifyRes = await fetch('/wallet/verify', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: window.dailyHelperCSRFHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ address, signature, chain_id: chainId })
           });
           const verifyData = await verifyRes.json();
@@ -210,26 +201,26 @@
       async function _pollWalletStatus() {
         try {
           const res = await fetch('/wallet/me');
-          if (!res.ok) return;
+          if (!res.ok) { sessionStorage.removeItem(STORAGE_KEY); _updateBtn(null); return; }
           const data = await res.json();
           if (data.verified && data.address) {
             sessionStorage.setItem(STORAGE_KEY, data.address);
             _updateBtn(data.address);
           }
-          // Never clear sessionStorage here — trust the user's manual connection
-        } catch (_) { /* silent */ }
+          else {
+            sessionStorage.removeItem(STORAGE_KEY);
+            _updateBtn(null);
+          }
+        } catch (_) { _updateBtn(null); }
       }
+      window.refreshNavWallet = _pollWalletStatus;
 
       /* ── MetaMask event listeners ──────────────────── */
       if (typeof window.ethereum !== 'undefined') {
         runtime.ethereumAccountsChanged = function (accounts) {
-          if (accounts.length) {
-            _updateBtn(accounts[0]);
-            sessionStorage.setItem(STORAGE_KEY, accounts[0]);
-          } else {
-            // MetaMask locked/disconnected — only then clear
-            _updateBtn(null);
+          if (sessionStorage.getItem(STORAGE_KEY)?.toLowerCase() !== accounts[0]?.toLowerCase()) {
             sessionStorage.removeItem(STORAGE_KEY);
+            _updateBtn(null);
           }
         };
         window.ethereum.on('accountsChanged', runtime.ethereumAccountsChanged);
@@ -240,11 +231,8 @@
         if (runtime.walletPollId) {
           clearInterval(runtime.walletPollId);
         }
-        // Restore from sessionStorage if previously connected
-        const saved = sessionStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          _updateBtn(saved);
-        }
+        // A cached address cannot prove a signature in this session.
+        sessionStorage.removeItem(STORAGE_KEY);
         _pollWalletStatus();
         runtime.walletPollId = setInterval(_pollWalletStatus, POLL_INTERVAL);
       }

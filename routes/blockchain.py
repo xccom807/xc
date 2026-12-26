@@ -39,7 +39,8 @@ def blockchain_block_detail(block_id: int):
     statements = Statement.query.filter_by(block_id=block.id).order_by(Statement.created_at.asc()).all()
     prev_block = Block.query.filter(Block.index < block.index).order_by(Block.index.desc()).first()
     next_block = Block.query.filter(Block.index > block.index).order_by(Block.index.asc()).first()
-    return render_template("blockchain/block_detail.html", block=block, statements=statements, prev_block=prev_block, next_block=next_block)
+    from blockchain_service import verify_block
+    return render_template("blockchain/block_detail.html", block=block, statements=statements, prev_block=prev_block, next_block=next_block, verification=verify_block(block))
 
 
 @blockchain_bp.route("/blockchain/statements/<int:statement_id>")

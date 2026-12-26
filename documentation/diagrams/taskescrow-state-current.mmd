@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> Locked: createEscrow / requester sends ETH
+    Locked --> Completed: releaseToHelper / requester confirms before 7-day deadline
+    Locked --> Disputed: raiseDispute
+    Locked --> TimedOut: claimTimeout after 7 days / full refund to requester, no fee
+    Disputed --> Resolved: vote threshold / settle by winning option
+    Disputed --> TimedOut: claimTimeout after 14-day dispute deadline / full refund, no fee
+    note right of Locked: Fee rate and release deadline are frozen at creation
+    note right of Resolved: Pay helper or refund requester according to the vote

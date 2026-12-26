@@ -13,6 +13,8 @@ class User(UserMixin, db.Model):
     username = db.Column(db.String(80), unique=True, nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
+    auth_version = db.Column(db.Integer, nullable=False, default=1, server_default="1")
+    disabled_at = db.Column(db.DateTime, nullable=True)
     full_name = db.Column(db.String(120), nullable=True)
     phone = db.Column(db.String(50), nullable=True)
     location = db.Column(db.String(120), nullable=True)
@@ -45,6 +47,13 @@ class User(UserMixin, db.Model):
         return f"<User {self.username}>"
 
     # Password helpers
+    @property
+    def is_active(self):
+        return self.disabled_at is None
+
+    def get_id(self):
+        return f"{self.id}:{self.auth_version}"
+
     def set_password(self, password: str) -> None:
         self.password_hash = generate_password_hash(password)
 
@@ -96,6 +105,56 @@ class HelpRequest(db.Model):
         return f"<HelpRequest {self.title} by {self.user_id}>"
 
 
+class WalletChallenge(db.Model):
+    """Pending proof, separate from the durable verified WalletLink."""
+    __tablename__ = "wallet_challenges"
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
+    address = db.Column(db.String(42), nullable=False)
+    nonce = db.Column(db.String(64), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    issued_at = db.Column(db.DateTime, nullable=False)
+
+
+class EscrowBinding(db.Model):
+    __tablename__ = "escrow_bindings"
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("help_requests.id"), nullable=False, unique=True)
+    offer_id = db.Column(db.Integer, db.ForeignKey("help_offers.id"), nullable=False)
+    requester_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    helper_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    chain_id = db.Column(db.BigInteger, nullable=False)
+    contract_address = db.Column(db.String(42), nullable=False)
+    escrow_key = db.Column(db.String(78), nullable=False)
+    requester_address = db.Column(db.String(42), nullable=False)
+    helper_address = db.Column(db.String(42), nullable=False)
+    amount_wei = db.Column(db.String(78), nullable=False)
+    chain_status = db.Column(db.Integer, nullable=False, default=1)
+    payment_id = db.Column(db.Integer, db.ForeignKey("payments.id"), nullable=True, unique=True)
+    # A binding is reserved before a wallet broadcasts a lock transaction.  The
+    # row freezes the task/party/amount snapshot and remains blocking until the
+    # exact transaction has been verified or manually reconciled.
+    lock_state = db.Column(db.String(20), nullable=False, default="confirmed", server_default="confirmed")
+    lock_tx_hash = db.Column(db.String(66), nullable=True)
+    __table_args__ = (db.UniqueConstraint("chain_id", "contract_address", "escrow_key"),)
+
+
+class EscrowSyncEvent(db.Model):
+    __tablename__ = "escrow_sync_events"
+    id = db.Column(db.Integer, primary_key=True)
+    binding_id = db.Column(db.Integer, db.ForeignKey("escrow_bindings.id"), nullable=False)
+    chain_id = db.Column(db.BigInteger, nullable=False)
+    contract_address = db.Column(db.String(42), nullable=False)
+    tx_hash = db.Column(db.String(66), nullable=False)
+    log_index = db.Column(db.Integer, nullable=False)
+    block_number = db.Column(db.BigInteger, nullable=False)
+    block_hash = db.Column(db.String(66), nullable=False)
+    action = db.Column(db.String(16), nullable=False)
+    outcome = db.Column(db.String(16), nullable=True)
+    payout_wei = db.Column(db.String(78), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (db.UniqueConstraint("chain_id", "contract_address", "tx_hash", "log_index"),)
+
+
 class HelpOffer(db.Model):
     __tablename__ = "help_offers"
 
@@ -124,6 +183,7 @@ class Review(db.Model):
     rating = db.Column(db.Integer, nullable=False)
     comment = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (db.UniqueConstraint("request_id", "reviewer_id", name="uq_reviews_request_reviewer"),)
 
     # Relationships
     request = db.relationship("HelpRequest", back_populates="reviews")
@@ -162,6 +222,7 @@ class Block(db.Model):
     index = db.Column(db.Integer, nullable=False, unique=True)
     prev_hash = db.Column(db.String(128), nullable=True)
     hash = db.Column(db.String(128), nullable=False)
+    hash_version = db.Column(db.Integer, nullable=False, default=2, server_default="2")
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
     # Relationships
@@ -196,11 +257,25 @@ class PasswordResetToken(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    # SHA-256 digest only; legacy plaintext rows are invalidated by the upgrade.
     token = db.Column(db.String(64), unique=True, nullable=False)
+    token_format = db.Column(db.String(24), nullable=False, default="sha256-v1")
     used = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
     user = db.relationship("User", backref="reset_tokens")
+
+
+class AdminResolutionNote(db.Model):
+    """An opinion only: never a payment receipt or a task state transition."""
+    __tablename__ = "admin_resolution_notes"
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("help_requests.id"), nullable=False)
+    admin_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    request_key = db.Column(db.String(64), nullable=False, unique=True)
+    outcome = db.Column(db.String(24), nullable=False)
+    reason = db.Column(db.String(1000), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
 class Notification(db.Model):
@@ -298,6 +373,7 @@ class DisputeEvidence(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     content = db.Column(db.Text, nullable=False)
     file_path = db.Column(db.String(500), nullable=True)
+    storage_key = db.Column(db.String(64), nullable=True, unique=True)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
     user = db.relationship("User", backref="dispute_evidences")
@@ -305,3 +381,34 @@ class DisputeEvidence(db.Model):
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<DisputeEvidence {self.id} task={self.task_id} user={self.user_id}>"
+
+
+class MerkleSnapshot(db.Model):
+    __tablename__ = "merkle_snapshots"
+    id = db.Column(db.Integer, primary_key=True)
+    root = db.Column(db.String(66), nullable=False)
+    members = db.Column(db.JSON, nullable=False)
+    chain_id = db.Column(db.BigInteger, nullable=False)
+    contract_address = db.Column(db.String(42), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="draft")
+    tx_hash = db.Column(db.String(66), nullable=True)
+    block_number = db.Column(db.BigInteger, nullable=True)
+    block_hash = db.Column(db.String(66), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (db.UniqueConstraint("chain_id", "contract_address", "tx_hash"),)
+
+
+class WalletClaimQuarantine(db.Model):
+    __tablename__ = "wallet_claim_quarantine"
+    id = db.Column(db.Integer, primary_key=True)
+    original_id = db.Column(db.Integer, nullable=False)
+    user_id = db.Column(db.Integer, nullable=False)
+    address = db.Column(db.String(42), nullable=False)
+    reason = db.Column(db.String(100), nullable=False)
+    original_record = db.Column(db.JSON, nullable=False)
+
+
+class SchemaState(db.Model):
+    __tablename__ = "schema_state"
+    id = db.Column(db.Integer, primary_key=True)
+    version = db.Column(db.Integer, nullable=False)

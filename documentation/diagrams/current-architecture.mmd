@@ -1,0 +1,8 @@
+flowchart LR
+    B[Browser interface<br/>Jinja2 + JavaScript + ethers.js] -->|HTTP forms and JSON| F[Flask application<br/>8 Blueprints]
+    F -->|transactional business data| DB[(SQLite / SQLAlchemy<br/>22 tables / 175 fields)]
+    B -->|user-authorized signature and transaction| W[Browser wallet / EIP-1193]
+    W -->|signed user transaction| C[Solidity contracts<br/>TaskEscrow / ReputationSBT]
+    F -->|read-only state and receipt checks| RPC[Read-only RPC provider]
+    RPC -->|chain reads| C
+    F -->|synchronization requested by page action| DB
